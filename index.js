@@ -1574,7 +1574,8 @@ function reiniciarPrograma() {
   setTimeout(() => {
     if (process.platform === 'win32') {
       // En Windows nadie lo vuelve a abrir: dejo programado el arranque y cierro este
-      spawn('cmd', ['/c', 'timeout /t 4 /nobreak >nul & node index.js'], { cwd: APP_ROOT, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      // Arranca uno nuevo que espera a que este cierre (reintenta mientras el puerto siga ocupado)
+      spawn(process.execPath, ['index.js'], { cwd: APP_ROOT, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, NAYES_REINICIO: '1' } }).unref();
     }
     process.exit(0); // en el servidor (systemd) se reinicia solo
   }, 1500);
@@ -1714,7 +1715,16 @@ async function main() {
 
   // Primero la app: si el puerto está ocupado es porque el programa ya está abierto → no abrir otro
   try {
-    await iniciarServidor();
+    // Si viene de una actualización, espera hasta 30 s a que se cierre la versión vieja
+    for (let i = 0; ; i++) {
+      try {
+        await iniciarServidor();
+        break;
+      } catch (e) {
+        if (e.code !== 'EADDRINUSE' || !process.env.NAYES_REINICIO || i >= 30) throw e;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
   } catch (e) {
     if (e.code === 'EADDRINUSE') {
       log.error(`El programa ya está abierto (el puerto ${CFG.puerto} está en uso). No se abre otro para no duplicar WhatsApp.`);
