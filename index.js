@@ -70,6 +70,7 @@ const CFG = {
 
   qrSegundos: num(env.QR_SEGUNDOS, 120), // cuánto dura cada QR en pantalla
   linkApp: 'https://naye143.github.io/comprobantes/',
+  pedirHistorialAlCelu: bool(env.PEDIR_HISTORIAL_AL_CELU, false),
   autoActualizar: bool(env.AUTO_ACTUALIZAR, true), // baja solo las mejoras desde GitHub
   repoGitHub: env.REPO_GITHUB || 'naye143/comprobantes',
   horasPendientes: num(env.HORAS_PENDIENTES, 24), // al prender, lee los comprobantes de las últimas N horas
@@ -737,7 +738,8 @@ async function releer(esp, horas) {
   try {
     if (!esp.chats) esp.chats = await leerJson(path.join(esp.dir, 'chats.json'), {});
     // Con cuidado: pocos chats y despacio, para no saturar el celu (máx. 40 chats, 2 vueltas)
-    for (let vuelta = 0; vuelta < 2 && esp.sock; vuelta++) {
+    // Ya no se le pide historial al celu (le llenaba de avisos): alcanza con lo que el programa guardó
+    for (let vuelta = 0; vuelta < 2 && esp.sock && CFG.pedirHistorialAlCelu; vuelta++) {
       const pedir = Object.entries(esp.chats)
         .filter(([jid, c]) => {
           if (jid.endsWith('@g.us') && CFG.ignorarGrupos) return false;
