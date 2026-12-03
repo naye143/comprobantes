@@ -1769,6 +1769,16 @@ const accionesNube = {
 };
 
 // Telegram ya no se usa: borra los archivos y datos que quedaban de eso (una sola vez, sin tocar nada más)
+// La ventana de la app en la compu ahora es grande (antes era tamaño celu): rehace el ícono una vez
+async function agrandarAtajo() {
+  if (process.platform !== 'win32') return;
+  const marca = path.join(DATA_DIR, 'atajo-grande.txt');
+  if (fs.existsSync(marca)) return;
+  const ps = `$c='C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'; if(!(Test-Path $c)){$c='C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'}; $s=New-Object -ComObject WScript.Shell; foreach($d in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'))){ $p=Join-Path $d 'Comprobantes.lnk'; if(Test-Path $p){ $l=$s.CreateShortcut($p); $l.TargetPath=$c; $l.Arguments='--app=http://localhost:${CFG.puerto}/ --window-size=1280,860'; $l.Save() } }`;
+  await ejecutar('powershell', ['-NoProfile', '-Command', ps]);
+  await fsp.writeFile(marca, new Date().toISOString());
+}
+
 async function limpiarTelegram() {
   for (const f of ['2-VER-IDS-TELEGRAM.bat', '3-CREAR-TEMAS-TELEGRAM.bat', '4-CREAR-USUARIO.bat']) await fsp.rm(path.join(APP_ROOT, f), { force: true }).catch(() => {});
   const k = leerClavesGuardadas();
@@ -1800,6 +1810,7 @@ async function main() {
   await asegurarDir(CFG.espaciosDir);
   await migrarDatosViejos();
   await limpiarTelegram().catch((e) => log.warn('Limpieza de Telegram: ' + e.message));
+  agrandarAtajo().catch(() => {});
 
   if (args.includes('--crear-usuario')) return crearUsuario();
 

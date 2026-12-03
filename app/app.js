@@ -171,9 +171,10 @@ async function vistaResumen(silencioso) {
     ${bannerInstalar()}
     ${!r.cuentas.length ? `<a class="aviso-cta" href="#/ajustes/cuentas"><span>Cargá tus cuentas (alias, CBU, CUIT) para que los comprobantes se ordenen solos</span><span class="btn pri">Cargar</span></a>` : ''}
     ${!conectado && !['reconectando', 'compu apagada', 'sin conectar la compu'].includes(r.whatsapp) ? `<a class="aviso-cta" href="#/ajustes/whatsapp"><span>Vinculá tu WhatsApp Business para empezar a recibir comprobantes</span><span class="btn pri">Vincular</span></a>` : ''}
+    <div class="res-cols"><section class="col-a">
     <div class="sec"><h2>Por cuenta</h2><a href="#/cuentas">Ver todas</a></div>
-    <div class="bars">${bars || '<p class="empty">Todavía no llegaron comprobantes.</p>'}</div>
-    ${rev}`;
+    <div class="bars">${bars || '<p class="empty">Todavía no llegaron comprobantes.</p>'}</div></section>
+    <section class="col-b">${rev}</section></div>`;
   $app.querySelectorAll('.seg button').forEach((b) =>
     b.addEventListener('click', () => {
       st.periodo = b.dataset.p;
@@ -327,6 +328,7 @@ async function vistaDetalle(hash) {
     .join('');
   $app.innerHTML = `
     <div class="top"><button class="icon-btn" id="volver" aria-label="Volver">${ICON.back}</button><h1>${esc(plata(i.monto, i.moneda))}</h1></div>
+    <div class="det"><div class="det-izq">
     ${i.tiene_archivo ? `<div class="bar-acts"><button class="btn pri big" id="sh">${ICON.share}Compartir</button>
       <a class="btn big" ${NUBE ? `href="#" data-arch="${i.hash}"` : `href="api/archivo?h=${i.hash}"`} download="comprobante_${i.hash.slice(0, 6)}.${esPdf ? 'pdf' : 'jpg'}">${ICON.down}Descargar</a></div>` : ''}
     <div class="asig"><label for="cta">${i.revisar ? 'Asignar a una cuenta' : 'Cuenta'}</label>
@@ -342,8 +344,8 @@ async function vistaDetalle(hash) {
       ${fila('Nº de operación', i.numero_operacion)}
       ${fila('Lo mandó', i.remitente)}
       ${fila('Aviso', i.aviso)}
-    </div>
-    <div class="viewer">${visor}</div>`;
+    </div></div>
+    <div class="viewer">${visor}</div></div>`;
   document.getElementById('volver').addEventListener('click', () => (history.length > 1 ? history.back() : (location.hash = '#/')));
   document.getElementById('sh')?.addEventListener('click', () => compartir(i));
   document.getElementById('cta').addEventListener('change', async (e) => {

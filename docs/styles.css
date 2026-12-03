@@ -157,3 +157,45 @@ select.btn { padding-right: 8px; max-width: 100%; }
 
 .aviso-nube { display:flex; flex-direction:column; gap:2px; padding:14px 16px; }
 .aviso-nube small { color: var(--tx2); font-size: 13px; }
+
+/* ---------- Compu: menú al costado y más espacio ---------- */
+@media (min-width: 960px) {
+  html, body { background: var(--bg2); }
+  .nav { top: 0; bottom: 0; right: auto; width: 240px; flex-direction: column; justify-content: flex-start; gap: 4px; padding: 24px 14px; border-top: 0; border-right: 1px solid var(--bd); background: var(--bg); }
+  .nav::before { content: 'Comprobantes'; font-family: 'Space Grotesk', Inter, sans-serif; font-size: 22px; font-weight: 700; color: var(--acc); padding: 0 12px 20px; }
+  .nav a { flex-direction: row; gap: 12px; min-height: 48px; padding: 0 14px; border-radius: 12px; font-size: 15px; align-items: center; }
+  .nav a:hover { background: var(--bg2); }
+  .nav a[aria-current="page"] { background: var(--acc-soft); }
+  .badge { position: static; margin-left: auto; }
+  main { max-width: 1120px; margin: 0 0 0 240px; padding: 0 36px 48px; background: transparent; min-height: 100vh; }
+  @media (min-width: 1500px) { main { margin-left: calc(240px + (100vw - 240px - 1120px) / 2); } }
+  .hero { margin-top: 24px; border-radius: 24px; padding: 28px 32px; }
+  .total { font-size: 52px; }
+  .top { background: transparent; border-bottom: 0; padding: 28px 0 8px; }
+  .top h1 { font-size: 26px; }
+  .res-cols { display: grid; grid-template-columns: 1.4fr 1fr; gap: 24px; align-items: start; }
+  .res-cols .sec, .res-cols .bars { padding-left: 0; padding-right: 0; }
+  .col-a { background: var(--bg); border: 1px solid var(--bd); border-radius: 20px; padding: 6px 24px 16px; margin-top: 18px; }
+  .res-cols .warn, .res-cols .ok-box { margin: 18px 0 0; }
+  .aviso-cta { margin: 16px 0 0; background: var(--bg); }
+  .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; padding: 12px 0 24px; }
+  .chips, .search, .resumen-lista { padding-left: 0; padding-right: 0; margin-left: 0; margin-right: 0; }
+  .search { max-width: 560px; }
+  .accs { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; padding: 12px 0; }
+  .acc { background: var(--bg); }
+  .card { background: var(--bg); }
+  .det { display: grid; grid-template-columns: minmax(340px, 440px) 1fr; gap: 24px; align-items: start; }
+  .det .bar-acts, .det .asig, .det .datos { margin-left: 0; margin-right: 0; padding-left: 0; padding-right: 0; }
+  .det .datos { padding: 4px 14px; background: var(--bg); }
+  .det .warn { margin: 12px 0 0; }
+  .det .viewer { margin: 14px 0 0; position: sticky; top: 16px; }
+  .det .viewer img { max-height: calc(100vh - 60px); width: auto; max-width: 100%; margin: 0 auto; }
+  .det .viewer iframe { height: calc(100vh - 60px); }
+  .menu, .form, .yo { max-width: 620px; padding-left: 0; padding-right: 0; }
+  .menu a, .menu button.item { background: var(--bg); }
+  .qr-box { max-width: 620px; margin: 12px 0; background: var(--bg); }
+  .login { max-width: 440px; margin: 0 auto; padding-top: 12vh; }
+  main:has(.login) { margin-left: auto; margin-right: auto; }
+  .toast { bottom: 28px; left: calc(50% + 120px); }
+  .warn-i small { white-space: normal; }
+}
