@@ -23,10 +23,10 @@ button, select, input { font-family: inherit; }
 
 /* Encabezado bordó */
 .hero { background: var(--acc); color: #fff; padding: calc(18px + env(safe-area-inset-top)) 20px 22px; border-radius: 0 0 28px 28px; display: flex; flex-direction: column; gap: 6px; }
-.hero-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.hero-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .hero small { color: rgba(255,255,255,.82); font-size: 13px; font-weight: 500; }
 .seg { display: flex; background: var(--acc-dark); border-radius: 12px; padding: 3px; }
-.seg button { height: 36px; padding: 0 12px; border: 0; border-radius: 9px; background: transparent; color: rgba(255,255,255,.9); font-size: 13px; font-weight: 600; cursor: pointer; }
+.seg button { height: 36px; padding: 0 11px; white-space: nowrap; border: 0; border-radius: 9px; background: transparent; color: rgba(255,255,255,.9); font-size: 13px; font-weight: 600; cursor: pointer; }
 .seg button[aria-pressed="true"] { background: #fff; color: var(--acc); font-weight: 700; }
 .total-lbl { margin-top: 8px; font-size: 14px; color: rgba(255,255,255,.82); }
 .total { font-size: 40px; font-weight: 700; }

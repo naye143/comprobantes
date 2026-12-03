@@ -11,6 +11,7 @@ const $badge = document.getElementById('badge');
 const $toast = document.getElementById('toast');
 
 const st = { periodo: 'hoy', cuentas: [], timer: null, yo: null };
+const PERIODOS = { hoy: 'Hoy', semana: 'Semana', mes: 'Este mes', '30d': 'Último mes', todo: 'Todo' };
 // Abierta desde el link (GitHub): los datos vienen de la nube. Abierta en la compu: del programa.
 const NUBE = location.hostname.endsWith('.github.io') || new URLSearchParams(location.search).has('nube');
 const VACIO = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
@@ -137,8 +138,8 @@ async function vistaResumen(silencioso) {
   const max = Math.max(1, ...r.cuentas.map((c) => c.total));
   const fecha = new Date().toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' });
   const conectado = r.whatsapp === 'conectado';
-  const seg = ['hoy', 'semana', 'mes']
-    .map((p) => `<button data-p="${p}" aria-pressed="${p === st.periodo}">${p[0].toUpperCase() + p.slice(1)}</button>`)
+  const seg = ['hoy', 'semana', 'mes', '30d']
+    .map((p) => `<button data-p="${p}" aria-pressed="${p === st.periodo}">${PERIODOS[p]}</button>`)
     .join('');
   const visibles = r.cuentas.filter((c) => c.cant > 0);
   const bars = (visibles.length ? visibles : r.cuentas.slice(0, 5))
@@ -204,8 +205,8 @@ async function vistaCuentas() {
   const r = await api('/api/resumen?periodo=' + st.periodo);
   $app.innerHTML = `
     <div class="top"><h1>Cuentas</h1></div>
-    <div class="chips" role="group" aria-label="Período">${['hoy', 'semana', 'mes']
-      .map((p) => `<button class="chip" data-p="${p}" aria-pressed="${p === st.periodo}">${p[0].toUpperCase() + p.slice(1)}</button>`)
+    <div class="chips" role="group" aria-label="Período">${['hoy', 'semana', 'mes', '30d']
+      .map((p) => `<button class="chip" data-p="${p}" aria-pressed="${p === st.periodo}">${PERIODOS[p]}</button>`)
       .join('')}</div>
     <div class="accs">
       <a class="acc" href="#/c/revisar" style="background:var(--warn-bg);border-color:var(--warn-bd)">
@@ -268,8 +269,8 @@ async function vistaLista(cuentaId, silencioso) {
   const total = items.reduce((s, i) => s + (i.monto || 0), 0);
   $app.innerHTML = `
     <div class="top"><a class="icon-btn" href="#/" aria-label="Volver">${ICON.back}</a><h1>${esc(nombre)}</h1></div>
-    ${esRev ? '' : `<div class="chips" role="group" aria-label="Período">${['hoy', 'semana', 'mes', 'todo']
-      .map((p) => `<button class="chip" data-p="${p}" aria-pressed="${p === st.periodo}">${p === 'todo' ? 'Todo' : p[0].toUpperCase() + p.slice(1)}</button>`)
+    ${esRev ? '' : `<div class="chips" role="group" aria-label="Período">${['hoy', 'semana', 'mes', '30d', 'todo']
+      .map((p) => `<button class="chip" data-p="${p}" aria-pressed="${p === st.periodo}">${PERIODOS[p]}</button>`)
       .join('')}</div>`}
     <p class="resumen-lista">${items.length} comprobante${items.length === 1 ? '' : 's'}${esRev ? '' : ' · ' + plata(total)}</p>
     <div class="list">${items.map(tarjeta).join('') || `<p class="empty">${esRev ? '✓ No hay nada para revisar.' : 'No hay comprobantes en este período.'}</p>`}</div>`;

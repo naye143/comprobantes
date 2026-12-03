@@ -1111,6 +1111,7 @@ function enPeriodo(ts, periodo) {
   if (periodo === 'hoy') return d === hoyAR;
   if (periodo === 'mes') return d.slice(0, 7) === hoyAR.slice(0, 7);
   if (periodo === 'semana') return Date.now() - new Date(ts).getTime() < 7 * DIA;
+  if (periodo === '30d') return Date.now() - new Date(ts).getTime() < 30 * DIA;
   return true;
 }
 function aVista(c, esp) {
