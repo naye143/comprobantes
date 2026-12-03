@@ -463,8 +463,12 @@ async function vistaWhatsApp(silencioso) {
   let cuerpo;
   if (w.estado === 'conectado') {
     cuerpo = `<div class="qr-box"><span class="estado ok" style="font-size:15px">✓ Conectado</span>
-      <p style="margin:0">Los comprobantes que te manden por WhatsApp aparecen solos en la app.</p>
-      <button class="btn peligro" id="desv">Desvincular</button></div>`;
+      <p style="margin:0">Los comprobantes que te manden por WhatsApp aparecen solos en la app.</p></div>
+      <div class="qr-box"><b>¿Falta algún comprobante?</b>
+      <p style="margin:0;color:var(--tx2);font-size:14px">Vuelve a leer las fotos y PDF que llegaron. Los que ya estaban no se repiten.</p>
+      <div style="display:flex;gap:8px;width:100%"><button class="btn pri big" data-releer="5">Últimas 5 horas</button><button class="btn pri big" data-releer="24">Último día</button></div>
+      <span id="relres" style="font-size:14px;color:var(--tx2)"></span></div>
+      <div style="padding:0 16px"><button class="btn peligro" id="desv">Desvincular WhatsApp</button></div>`;
   } else if (w.codigo) {
     cuerpo = `<div class="qr-box"><span>Tu código de vinculación</span><span class="codigo">${esc(w.codigo)}</span>
       <ol class="pasos"><li>En el celu, abrí <b>WhatsApp Business</b> → <b>Ajustes</b> → <b>Dispositivos vinculados</b>.</li>
@@ -505,6 +509,24 @@ async function vistaWhatsApp(silencioso) {
     e.preventDefault();
     vincular(document.getElementById('num').value);
   });
+  $app.querySelectorAll('[data-releer]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const $r = document.getElementById('relres');
+      $app.querySelectorAll('[data-releer]').forEach((x) => (x.disabled = true));
+      $r.textContent = 'Leyendo… puede tardar un poco.';
+      try {
+        const r = await postJson('/api/releer', { horas: Number(b.dataset.releer) });
+        $r.textContent = r.encontrados
+          ? `Encontré ${r.encontrados} archivo(s): ${r.nuevos} nuevo(s), ${r.repetidos} ya estaban${r.errores ? `, ${r.errores} no se pudieron descargar` : ''}.`
+          : 'No llegó ninguna foto ni PDF en ese tiempo.';
+        if (r.nuevos) toast(`¡${r.nuevos} comprobante(s) nuevo(s)!`);
+      } catch (err) {
+        $r.textContent = err.message;
+      } finally {
+        $app.querySelectorAll('[data-releer]').forEach((x) => (x.disabled = false));
+      }
+    })
+  );
   document.getElementById('desv')?.addEventListener('click', async () => {
     if (!confirm('¿Desvincular WhatsApp? Dejan de llegar comprobantes hasta que lo vuelvas a vincular.')) return;
     await postJson('/api/whatsapp/desvincular');

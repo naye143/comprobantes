@@ -32,6 +32,7 @@ import {
   downloadMediaMessage,
   fetchLatestBaileysVersion,
   Browsers,
+  BufferJSON,
 } from '@whiskeysockets/baileys';
 
 // ---------------------------------------------------------------------
@@ -69,6 +70,7 @@ const CFG = {
   maxPaginasPdf: num(env.MAX_PAGINAS_PDF, 2),
 
   qrSegundos: num(env.QR_SEGUNDOS, 120), // cuánto dura cada QR en pantalla
+  horasPendientes: num(env.HORAS_PENDIENTES, 24), // al prender, lee los comprobantes de las últimas N horas
   puerto: num(env.PORT, 3456),
   host: env.HOST || undefined, // sin HOST: escucha en todas las interfaces (IPv4 e IPv6)
   codigoInstalacion: env.SETUP_CODE || '',
@@ -175,6 +177,7 @@ class Espacio {
     this.procesadosPath = path.join(this.dir, 'procesados.json');
     this.cuentasPath = path.join(this.dir, 'cuentas.json');
     this.configPath = path.join(this.dir, 'config.json');
+    this.mensajesPath = path.join(this.dir, 'mensajes.jsonl'); // fotos/PDF recibidos, para poder releerlos
     this.comprobantes = new Map();
     this.procesados = { hashes: {}, operaciones: {}, gasto: {} };
     this.cuentasCfg = normalizarCuentas({});
@@ -753,6 +756,63 @@ async function versionWA() {
   return waVersion;
 }
 
+// Guarda cada foto/PDF que llega (solo la referencia, no el archivo) para poder "volver a leer" después
+function guardarMensaje(esp, g) {
+  fs.appendFile(esp.mensajesPath, JSON.stringify(g, BufferJSON.replacer) + '\n', () => {});
+}
+async function leerMensajeGuardado(esp, g) {
+  const buffer = await downloadMediaMessage(g.msg, 'buffer', {}, { logger: pino({ level: 'warn' }), reuploadRequest: esp.sock?.updateMediaMessage });
+  if (buffer.length < CFG.minBytes || buffer.length > CFG.maxMb * 1024 * 1024) return 'ignorado';
+  const r = await procesarArchivo({ esp, buffer, mime: g.mime, nombreOriginal: g.nombre, remitente: g.remitente });
+  return r ? 'nuevo' : 'repetido';
+}
+// Vuelve a leer las fotos/PDF recibidos en las últimas N horas (los ya leídos no se duplican)
+async function releer(esp, horas) {
+  const desde = Date.now() - horas * 3600 * 1000;
+  const txt = await fsp.readFile(esp.mensajesPath, 'utf8').catch(() => '');
+  const vistos = new Set();
+  const lista = [];
+  for (const l of txt.split('\n')) {
+    if (!l.trim()) continue;
+    try {
+      const g = JSON.parse(l, BufferJSON.reviver);
+      if (g.ts >= desde && !vistos.has(g.id)) {
+        vistos.add(g.id);
+        lista.push(g);
+      }
+    } catch {
+      /* línea rota */
+    }
+  }
+  const res = { encontrados: lista.length, nuevos: 0, repetidos: 0, errores: 0 };
+  for (const g of lista) {
+    try {
+      const r = await new Promise((resolve, reject) => encolar(() => leerMensajeGuardado(esp, g).then(resolve, reject)));
+      if (r === 'nuevo') res.nuevos++;
+      else res.repetidos++;
+    } catch (e) {
+      res.errores++;
+      log.warn(`[${esp.id}] Releer: no se pudo descargar un archivo (${e.message})`);
+    }
+  }
+  log.info(`[${esp.id}] Releer ${horas} h: ${JSON.stringify(res)}`);
+  return res;
+}
+// Borra referencias de más de 7 días para que el archivo no crezca sin fin
+async function limpiarMensajes(esp) {
+  const txt = await fsp.readFile(esp.mensajesPath, 'utf8').catch(() => null);
+  if (!txt) return;
+  const limite = Date.now() - 7 * 86400000;
+  const quedan = txt.split('\n').filter((l) => {
+    try {
+      return JSON.parse(l).ts >= limite;
+    } catch {
+      return false;
+    }
+  });
+  await fsp.writeFile(esp.mensajesPath, quedan.join('\n') + (quedan.length ? '\n' : ''));
+}
+
 // Arranca (o reinicia) la conexión de WhatsApp de un usuario.
 // Si nunca se vinculó, muestra QR / código en la app y se detiene sola si nadie lo escanea.
 async function iniciarWhatsApp(esp) {
@@ -849,8 +909,11 @@ async function iniciarWhatsApp(esp) {
   });
 
   sock.ev.on('messages.upsert', ({ messages, type }) => {
-    if (type !== 'notify') return; // ignora historial viejo
     for (const msg of messages) {
+      // Los que llegaron con la compu apagada vienen como "append": se leen si son de las últimas horas
+      const ts = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp ?? 0) * 1000;
+      const reciente = ts && Date.now() - ts < CFG.horasPendientes * 3600 * 1000;
+      if (type !== 'notify' && !reciente) continue;
       const jid = msg.key?.remoteJid || '';
       if (msg.key?.fromMe) continue;
       if (jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) continue;
@@ -858,23 +921,20 @@ async function iniciarWhatsApp(esp) {
 
       const contenido = desenvolver(msg.message);
       const media = detectarMedia(contenido);
-      if (!media || !MIMES_OK.has(media.mime)) continue;
+      if (!media) continue;
+      if (!MIMES_OK.has(media.mime)) {
+        log.info(`[${esp.id}] Archivo ignorado: tipo ${media.mime}`);
+        continue;
+      }
       if (media.bytes && (media.bytes < CFG.minBytes || media.bytes > CFG.maxMb * 1024 * 1024)) continue;
 
       const numero = (msg.key.senderPn || msg.key.remoteJidAlt || msg.key.participant || jid).split('@')[0].split(':')[0];
       const remitente = `${msg.pushName || 'Sin nombre'} (+${numero})`;
 
-      encolar(async () => {
-        const buffer = await downloadMediaMessage(
-          { ...msg, message: contenido },
-          'buffer',
-          {},
-          { logger: pino({ level: 'warn' }), reuploadRequest: sock.updateMediaMessage }
-        );
-        if (buffer.length < CFG.minBytes || buffer.length > CFG.maxMb * 1024 * 1024) return;
-        log.info(`[${esp.id}] 📥 ${media.mime} de ${remitente}`);
-        await procesarArchivo({ esp, buffer, mime: media.mime, nombreOriginal: media.nombre, remitente });
-      });
+      const guardado = { id: msg.key?.id, ts: ts || Date.now(), remitente, mime: media.mime, nombre: media.nombre, msg: { key: msg.key, message: contenido, messageTimestamp: msg.messageTimestamp } };
+      guardarMensaje(esp, guardado);
+      log.info(`[${esp.id}] 📥 ${media.mime} de ${remitente}${type !== 'notify' ? ' (llegó con el programa apagado)' : ''}`);
+      encolar(() => leerMensajeGuardado(esp, guardado).catch((e) => log.error(`[${esp.id}] No se pudo leer el archivo: ${e.message}`)));
     }
   });
   return sock;
@@ -1356,6 +1416,18 @@ function iniciarServidor() {
           await iniciarWhatsApp(esp);
           return enviarJson(res, 200, { ok: true });
         }
+        if (p === '/api/releer' && req.method === 'POST') {
+          const { horas } = await leerCuerpo(req);
+          const h = Math.min(Math.max(Number(horas) || 5, 1), 168);
+          if (esp.estado !== 'conectado') return enviarJson(res, 400, { error: 'WhatsApp no está conectado' });
+          if (esp.releyendo) return enviarJson(res, 409, { error: 'Ya está releyendo, esperá un momento' });
+          esp.releyendo = true;
+          try {
+            return enviarJson(res, 200, await releer(esp, h));
+          } finally {
+            esp.releyendo = false;
+          }
+        }
         if (p === '/api/whatsapp/desvincular' && req.method === 'POST') {
           await desvincularWhatsApp(esp);
           return enviarJson(res, 200, { ok: true });
@@ -1537,6 +1609,7 @@ async function main() {
   const ids = (await fsp.readdir(CFG.espaciosDir, { withFileTypes: true })).filter((d) => d.isDirectory() && ID_OK.test(d.name)).map((d) => d.name);
   for (const id of ids) {
     const esp = await obtenerEspacio(id);
+    await limpiarMensajes(esp).catch(() => {});
     if (esp.vinculado()) iniciarWhatsApp(esp).catch((e) => log.error(`[${id}] ${e.message}`));
     else log.info(`[${id}] WhatsApp sin vincular: vinculalo desde la app (Ajustes → WhatsApp).`);
   }
