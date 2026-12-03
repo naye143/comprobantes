@@ -1,0 +1,11 @@
+{
+  "name": "Comprobantes Nayes",
+  "short_name": "Comprobantes",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#8A1C3B",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

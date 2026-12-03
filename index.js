@@ -1,0 +1,1536 @@
+// =====================================================================
+//  Comprobantes Nayes
+//  WhatsApp Business  ->  Claude (lee el comprobante)  ->  App web (+ Telegram opcional)
+//
+//  Cada usuario tiene su "espacio": su WhatsApp, sus cuentas y sus comprobantes.
+//
+//  Modos:
+//    node index.js                        -> arranca todo (app + WhatsApp de cada usuario)
+//    node index.js --crear-usuario        -> crea un usuario (pide nombre y contraseña)
+//    node index.js --listar-temas         -> muestra chat_id y message_thread_id de Telegram
+//    node index.js --crear-temas [--espacio nayes]  -> crea un tema por cuenta en Telegram
+//    node index.js --probar foto.jpg [--espacio nayes] [--enviar]  -> analiza un archivo local
+// =====================================================================
+
+import 'dotenv/config';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import pino from 'pino';
+import QRCode from 'qrcode';
+import sharp from 'sharp';
+import { PDFDocument } from 'pdf-lib';
+import Anthropic from '@anthropic-ai/sdk';
+import {
+  makeWASocket,
+  useMultiFileAuthState,
+  DisconnectReason,
+  downloadMediaMessage,
+  fetchLatestBaileysVersion,
+  Browsers,
+} from '@whiskeysockets/baileys';
+
+// ---------------------------------------------------------------------
+// 1. Configuración general (compartida por todos los usuarios)
+// ---------------------------------------------------------------------
+const env = process.env;
+const bool = (v, def) => (v === undefined || v === '' ? def : /^(1|true|si|sí|yes)$/i.test(v));
+const num = (v, def) => (v === undefined || v === '' || isNaN(Number(v)) ? def : Number(v));
+
+const DATA_DIR = path.resolve(env.DATA_DIR || './data');
+
+const CFG = {
+  dataDir: DATA_DIR,
+  espaciosDir: path.join(DATA_DIR, 'espacios'),
+  usuariosPath: path.join(DATA_DIR, 'usuarios.json'),
+  sesionesPath: path.join(DATA_DIR, 'sesiones.json'),
+
+  anthropicKey: env.ANTHROPIC_API_KEY,
+  modelo: env.CLAUDE_MODEL || 'claude-haiku-5-5',
+  usarTemperatura0: bool(env.USAR_TEMPERATURA_0, false),
+  maxTokensSalida: num(env.MAX_TOKENS_SALIDA, 700),
+  precioInputMTok: num(env.PRECIO_INPUT_MTOK, 0.1),
+  precioOutputMTok: num(env.PRECIO_OUTPUT_MTOK, 0.5),
+  limiteDiarioUsd: num(env.LIMITE_DIARIO_USD, 1), // por usuario
+
+  tgToken: env.TELEGRAM_BOT_TOKEN,
+  enviarImagenComo: (env.ENVIAR_IMAGEN_COMO || 'foto').toLowerCase(), // foto | documento
+
+  ignorarGrupos: bool(env.IGNORAR_GRUPOS, true),
+  estrictoDudas: bool(env.ESTRICTO_DUDAS, false),
+  imgLadoMax: num(env.IMG_LADO_MAX, 1568),
+  imgLadoMin: num(env.IMG_LADO_MIN, 300),
+  minBytes: num(env.MIN_BYTES, 8000),
+  maxMb: num(env.MAX_MB, 10),
+  maxPaginasPdf: num(env.MAX_PAGINAS_PDF, 2),
+
+  qrSegundos: num(env.QR_SEGUNDOS, 120), // cuánto dura cada QR en pantalla
+  puerto: num(env.PORT, 3456),
+  host: env.HOST || undefined, // sin HOST: escucha en todas las interfaces (IPv4 e IPv6)
+  codigoInstalacion: env.SETUP_CODE || '',
+  logLevel: env.LOG_LEVEL || 'info',
+};
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+// Todo lo que pasa queda también en data/programa.log (sirve para revisar problemas)
+const salidaLog = pino.multistream([
+  { stream: process.stdout, level: 'info' },
+  { stream: pino.destination({ dest: path.join(DATA_DIR, 'programa.log'), sync: false }), level: 'debug' },
+]);
+const log = pino({ level: 'debug' }, salidaLog);
+
+// Claves cargadas desde la app (data/claves.json). Tienen prioridad sobre el .env.
+const CLAVES_PATH = path.join(DATA_DIR, 'claves.json');
+function leerClavesGuardadas() {
+  try {
+    return JSON.parse(fs.readFileSync(CLAVES_PATH, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+{
+  const k = leerClavesGuardadas();
+  if (k.anthropic) CFG.anthropicKey = k.anthropic;
+  if (k.telegram) CFG.tgToken = k.telegram;
+}
+const logWA = pino({ level: env.LOG_WHATSAPP || 'info' }, salidaLog);
+
+// ---------------------------------------------------------------------
+// 2. Utilidades
+// ---------------------------------------------------------------------
+const soloDigitos = (s) => String(s ?? '').replace(/\D/g, '');
+const normAlias = (s) => String(s ?? '').toLowerCase().replace(/\s+/g, '').trim();
+const normTexto = (s) =>
+  String(s ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+const lista = (v) => (Array.isArray(v) ? v : v ? [v] : []).filter(Boolean);
+const escHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+const hoy = () => new Date().toISOString().slice(0, 10);
+const asegurarDir = (d) => fsp.mkdir(d, { recursive: true });
+
+function formatearMonto(monto, moneda) {
+  if (monto === null || monto === undefined || isNaN(Number(monto))) return 'sin monto';
+  const n = Number(monto).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${moneda === 'USD' ? 'US$' : '$'} ${n}${moneda && !['ARS', 'USD'].includes(moneda) ? ' ' + moneda : ''}`;
+}
+
+// ---------------------------------------------------------------------
+// 3. Espacios: los datos de cada usuario, separados en su propia carpeta
+//    data/espacios/<id>/ auth_whatsapp/ archivos/ cuentas.json config.json registro.jsonl procesados.json
+// ---------------------------------------------------------------------
+const ID_OK = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+const slug = (s) =>
+  String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40);
+
+async function escribirJson(p, obj) {
+  await asegurarDir(path.dirname(p));
+  const tmp = p + '.tmp';
+  await fsp.writeFile(tmp, JSON.stringify(obj, null, 2));
+  await fsp.rename(tmp, p);
+}
+async function leerJson(p, def) {
+  try {
+    return JSON.parse(await fsp.readFile(p, 'utf8'));
+  } catch {
+    return def;
+  }
+}
+
+function normalizarCuentas(cfg) {
+  cfg = cfg && typeof cfg === 'object' ? cfg : {};
+  cfg.cuentas = Array.isArray(cfg.cuentas) ? cfg.cuentas : [];
+  cfg.desconocido = { id: 'desconocidos', nombre: 'Desconocido / Revisar', telegram_thread_id: null, ...(cfg.desconocido || {}) };
+  cfg.desconocido.id = 'desconocidos';
+  for (const c of cfg.cuentas) {
+    c.pistas = c.pistas || {};
+    for (const k of ['alias', 'titular', 'cbu_cvu', 'cuit', 'banco']) c.pistas[k] = lista(c.pistas[k]);
+  }
+  return cfg;
+}
+
+const espacios = new Map(); // id -> Espacio
+
+class Espacio {
+  constructor(id) {
+    this.id = id;
+    this.dir = path.join(CFG.espaciosDir, id);
+    this.authDir = path.join(this.dir, 'auth_whatsapp');
+    this.archivosDir = path.join(this.dir, 'archivos');
+    this.registroPath = path.join(this.dir, 'registro.jsonl');
+    this.procesadosPath = path.join(this.dir, 'procesados.json');
+    this.cuentasPath = path.join(this.dir, 'cuentas.json');
+    this.configPath = path.join(this.dir, 'config.json');
+    this.comprobantes = new Map();
+    this.procesados = { hashes: {}, operaciones: {}, gasto: {} };
+    this.cuentasCfg = normalizarCuentas({});
+    this.cfg = {};
+    // WhatsApp
+    this.sock = null;
+    this.qr = null;
+    this.codigo = null;
+    this.numeroPedido = null;
+    this.estado = 'sin vincular';
+    this.intento = 0;
+    this.avisoEnviado = false;
+  }
+  async cargar() {
+    await asegurarDir(this.dir);
+    this.cfg = await leerJson(this.configPath, {});
+    this.cuentasCfg = normalizarCuentas(await leerJson(this.cuentasPath, {}));
+    this.procesados = { hashes: {}, operaciones: {}, gasto: {}, ...(await leerJson(this.procesadosPath, {})) };
+    this.comprobantes.clear();
+    try {
+      const txt = await fsp.readFile(this.registroPath, 'utf8');
+      for (const l of txt.split('\n')) {
+        if (!l.trim()) continue;
+        try {
+          this.aplicar(JSON.parse(l));
+        } catch {
+          /* línea rota */
+        }
+      }
+    } catch {
+      /* sin registro todavía */
+    }
+    return this;
+  }
+  aplicar(r) {
+    if (!r || !r.hash) return;
+    if (r.tipo === 'reasignar') {
+      const c = this.comprobantes.get(r.hash);
+      if (c) Object.assign(c, { destino: r.destino, motivo: null, reasignado: true });
+      return;
+    }
+    this.comprobantes.set(r.hash, r);
+  }
+  async registrar(entrada) {
+    await asegurarDir(this.dir);
+    const r = { ts: new Date().toISOString(), ...entrada };
+    await fsp.appendFile(this.registroPath, JSON.stringify(r) + '\n');
+    this.aplicar(r);
+  }
+  guardarProcesados() {
+    return escribirJson(this.procesadosPath, this.procesados);
+  }
+  async guardarCuentas() {
+    await escribirJson(this.cuentasPath, this.cuentasCfg);
+  }
+  guardarConfig() {
+    return escribirJson(this.configPath, this.cfg);
+  }
+  gastoHoy() {
+    return this.procesados.gasto[hoy()] || 0;
+  }
+  vinculado() {
+    try {
+      const creds = JSON.parse(fs.readFileSync(path.join(this.authDir, 'creds.json'), 'utf8'));
+      return Boolean(creds.registered || creds.account); // "account" solo existe después de vincular de verdad
+    } catch {
+      return false;
+    }
+  }
+}
+
+async function obtenerEspacio(id) {
+  if (!ID_OK.test(id)) throw new Error('Nombre de espacio inválido');
+  if (!espacios.has(id)) espacios.set(id, await new Espacio(id).cargar());
+  return espacios.get(id);
+}
+
+// Pasa los datos del sistema viejo (un solo usuario) al espacio "nayes", una sola vez.
+async function migrarDatosViejos() {
+  const viejoAuth = path.join(DATA_DIR, 'auth_whatsapp');
+  const viejoReg = path.join(DATA_DIR, 'registro.jsonl');
+  const viejoCuentas = path.resolve(env.CUENTAS_FILE || './cuentas.json');
+  const destino = path.join(CFG.espaciosDir, 'nayes');
+  if (fs.existsSync(destino)) return;
+  const hayAlgo = fs.existsSync(viejoAuth) || fs.existsSync(viejoReg) || fs.existsSync(viejoCuentas) || env.CUENTAS_JSON;
+  if (!hayAlgo) return;
+  log.info('Pasando los datos actuales al espacio "nayes"…');
+  await asegurarDir(destino);
+  const mover = async (de, a) => {
+    if (fs.existsSync(de)) await fsp.rename(de, a).catch((e) => log.warn(`No pude mover ${de}: ${e.message}`));
+  };
+  await mover(viejoAuth, path.join(destino, 'auth_whatsapp'));
+  await mover(path.join(DATA_DIR, 'archivos'), path.join(destino, 'archivos'));
+  await mover(path.join(DATA_DIR, 'procesados.json'), path.join(destino, 'procesados.json'));
+  if (fs.existsSync(viejoReg)) {
+    const viejoArch = path.join(DATA_DIR, 'archivos');
+    const nuevoArch = path.join(destino, 'archivos');
+    const txt = await fsp.readFile(viejoReg, 'utf8');
+    const lineas = txt
+      .split('\n')
+      .filter((l) => l.trim())
+      .map((l) => {
+        try {
+          const r = JSON.parse(l);
+          if (r.rutaLocal && r.rutaLocal.startsWith(viejoArch)) r.rutaLocal = nuevoArch + r.rutaLocal.slice(viejoArch.length);
+          return JSON.stringify(r);
+        } catch {
+          return l;
+        }
+      });
+    await fsp.writeFile(path.join(destino, 'registro.jsonl'), lineas.join('\n') + '\n');
+    await fsp.rename(viejoReg, viejoReg + '.migrado');
+  }
+  let cuentas = null;
+  if (env.CUENTAS_JSON && env.CUENTAS_JSON.trim()) cuentas = JSON.parse(env.CUENTAS_JSON);
+  else if (fs.existsSync(viejoCuentas)) cuentas = JSON.parse(await fsp.readFile(viejoCuentas, 'utf8'));
+  if (cuentas) await escribirJson(path.join(destino, 'cuentas.json'), normalizarCuentas(cuentas));
+  await escribirJson(path.join(destino, 'config.json'), {
+    nombre: 'Nayes',
+    telegram_chat_id: env.TELEGRAM_CHAT_ID || null,
+    telegram_avisos_thread_id: env.TELEGRAM_AVISOS_THREAD_ID || null,
+    whatsapp_numero: soloDigitos(env.WHATSAPP_NUMERO) || null,
+  });
+  log.info('✅ Datos pasados al espacio "nayes".');
+}
+
+// ---------------------------------------------------------------------
+// 4. Claude: lectura del comprobante
+// ---------------------------------------------------------------------
+let anthropic = CFG.anthropicKey ? new Anthropic({ apiKey: CFG.anthropicKey, maxRetries: 4 }) : null;
+let temperaturaSoportada = CFG.usarTemperatura0;
+
+const datosCuenta = {
+  type: ['object', 'null'],
+  properties: {
+    titular: { type: ['string', 'null'] },
+    banco_o_billetera: { type: ['string', 'null'] },
+    cbu_cvu: { type: ['string', 'null'], description: 'Tal como aparece, aunque esté enmascarado (ej: ***1234)' },
+    alias: { type: ['string', 'null'] },
+    cuit_cuil: { type: ['string', 'null'] },
+  },
+};
+
+const HERRAMIENTA = {
+  name: 'registrar_comprobante',
+  description: 'Registra los datos leídos de un comprobante de pago argentino.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      es_comprobante_valido: {
+        type: 'boolean',
+        description: 'true solo si es un comprobante de transferencia/pago (banco, billetera, ticket de pago). false para fotos de productos, chats, memes, facturas, listas de precios, etc.',
+      },
+      cuenta_id_coincidente: {
+        type: ['string', 'null'],
+        description: 'id de la cuenta destino de la lista cuyos datos coinciden con el RECEPTOR. null si no coincide claramente con ninguna.',
+      },
+      cuenta_etiqueta: { type: ['string', 'null'], description: 'nombre de esa cuenta, o null' },
+      monto: { type: ['number', 'null'], description: 'Número con punto decimal. "$ 12.500,50" => 12500.5' },
+      moneda: { type: ['string', 'null'], description: 'ARS, USD, etc.' },
+      fecha_hora: { type: ['string', 'null'], description: 'Formato YYYY-MM-DDTHH:mm tal como figura. null si no figura.' },
+      pagador: { type: ['string', 'null'], description: 'Nombre de quien paga, si figura' },
+      origen_detectado: datosCuenta,
+      receptor_detectado: datosCuenta,
+      numero_operacion: { type: ['string', 'null'], description: 'Nro de operación / transacción / comprobante / referencia' },
+      motivo_duda: {
+        type: ['string', 'null'],
+        description: 'Explicación breve si algo es dudoso: borroso, cortado, receptor ilegible, no coincide con ninguna cuenta, etc. null si todo está claro.',
+      },
+    },
+    required: [
+      'es_comprobante_valido',
+      'cuenta_id_coincidente',
+      'cuenta_etiqueta',
+      'monto',
+      'moneda',
+      'fecha_hora',
+      'pagador',
+      'origen_detectado',
+      'receptor_detectado',
+      'numero_operacion',
+      'motivo_duda',
+    ],
+  },
+};
+
+function armarSystemPrompt(cuentasCfg) {
+  const cuentas = cuentasCfg.cuentas.map((c) => ({ id: c.id, nombre: c.nombre, pistas: c.pistas }));
+  return [
+    'Sos un lector de comprobantes de pago de Argentina (transferencias bancarias, Mercado Pago, Ualá, Naranja X, MODO, Brubank, Cuenta DNI, etc.).',
+    'Tu única tarea es leer el archivo y llamar a la herramienta registrar_comprobante.',
+    'REGLAS:',
+    '- NO adivines. Si un dato no se lee con claridad, poné null.',
+    '- Distinguí bien ORIGEN (quien envía / "De" / "Desde") de RECEPTOR (quien recibe / "Para" / "A" / "Destino").',
+    '- cuenta_id_coincidente solo puede ser un id de la lista, y solo si algún dato del RECEPTOR (alias, CBU/CVU, CUIT o titular) coincide con las pistas de esa cuenta. Si el receptor no se ve, no coincide o hay dudas: null y explicá en motivo_duda.',
+    '- Si la imagen está cortada, borrosa o no es un comprobante, decilo en motivo_duda.',
+    '- Montos argentinos: el punto separa miles y la coma decimales.',
+    '',
+    'CUENTAS DESTINO VÁLIDAS (JSON):',
+    JSON.stringify(cuentas),
+  ].join('\n');
+}
+
+async function analizarConClaude(bloqueMedia, esp) {
+  if (!anthropic) throw new Error('Falta ANTHROPIC_API_KEY');
+  const params = {
+    model: CFG.modelo,
+    max_tokens: CFG.maxTokensSalida,
+    system: armarSystemPrompt(esp.cuentasCfg),
+    tools: [HERRAMIENTA],
+    tool_choice: { type: 'tool', name: HERRAMIENTA.name },
+    messages: [{ role: 'user', content: [bloqueMedia, { type: 'text', text: 'Leé este archivo y registrá el comprobante.' }] }],
+  };
+  if (temperaturaSoportada) params.temperature = 0;
+
+  let res;
+  try {
+    res = await anthropic.messages.create(params);
+  } catch (e) {
+    if (params.temperature !== undefined && /temperature/i.test(String(e?.message))) {
+      log.warn('El modelo no acepta temperature; sigo sin ese parámetro.');
+      temperaturaSoportada = false;
+      delete params.temperature;
+      res = await anthropic.messages.create(params);
+    } else throw e;
+  }
+
+  const uso = res.usage || {};
+  const costo = ((uso.input_tokens || 0) * CFG.precioInputMTok + (uso.output_tokens || 0) * CFG.precioOutputMTok) / 1_000_000;
+  esp.procesados.gasto[hoy()] = esp.gastoHoy() + costo;
+
+  const bloque = res.content.find((b) => b.type === 'tool_use');
+  if (!bloque) throw new Error('Claude no devolvió el JSON esperado');
+  return { datos: bloque.input, uso: { entrada: uso.input_tokens, salida: uso.output_tokens, costo_usd: costo } };
+}
+
+// ---------------------------------------------------------------------
+// 5. Verificación propia (doble control: no confiamos solo en la IA)
+// ---------------------------------------------------------------------
+function compararConCuenta(cuenta, receptor) {
+  const r = receptor || {};
+  const p = cuenta.pistas || {};
+  const coincidencias = [];
+  let fuerte = false;
+  let debil = false;
+
+  // CBU / CVU
+  const rCbu = soloDigitos(r.cbu_cvu);
+  for (const cbu of lista(p.cbu_cvu).map(soloDigitos)) {
+    if (!cbu) continue;
+    if (rCbu.length >= 20 && rCbu === cbu) {
+      fuerte = true;
+      coincidencias.push('CBU/CVU completo');
+    } else if (rCbu.length >= 4 && rCbu.length < 20 && cbu.endsWith(rCbu.slice(-4))) {
+      debil = true;
+      coincidencias.push('CBU/CVU terminación ' + rCbu.slice(-4));
+    }
+  }
+  // Alias
+  const rAlias = normAlias(r.alias);
+  if (rAlias && lista(p.alias).map(normAlias).includes(rAlias)) {
+    fuerte = true;
+    coincidencias.push('alias');
+  }
+  // CUIT / CUIL
+  const rCuit = soloDigitos(r.cuit_cuil);
+  if (rCuit.length === 11 && lista(p.cuit).map(soloDigitos).includes(rCuit)) {
+    fuerte = true;
+    coincidencias.push('CUIT');
+  }
+  // Titular (todas las palabras de la pista aparecen en el titular leído)
+  const rTit = ' ' + normTexto(r.titular) + ' ';
+  for (const t of lista(p.titular)) {
+    const palabras = normTexto(t).split(' ').filter((w) => w.length > 1);
+    if (palabras.length && palabras.every((w) => rTit.includes(' ' + w + ' '))) {
+      debil = true;
+      coincidencias.push('titular');
+      break;
+    }
+  }
+  return { fuerte, debil, coincidencias };
+}
+
+function decidirDestino(datos, cuentasCfg) {
+  const desconocido = (motivo) => ({ cuenta: cuentasCfg.desconocido, esDesconocido: true, motivo, coincidencias: [] });
+
+  if (!datos.es_comprobante_valido) return desconocido(datos.motivo_duda || 'No parece un comprobante de pago válido');
+
+  const evals = cuentasCfg.cuentas.map((c) => ({ c, ...compararConCuenta(c, datos.receptor_detectado) }));
+  const fuertes = evals.filter((e) => e.fuerte);
+  const idIA = datos.cuenta_id_coincidente || null;
+
+  if (fuertes.length > 1) return desconocido('El receptor coincide con más de una cuenta');
+
+  if (fuertes.length === 1) {
+    const e = fuertes[0];
+    if (idIA && idIA !== e.c.id) return desconocido(`Conflicto: la IA dijo "${idIA}" pero los datos coinciden con "${e.c.id}"`);
+    if (CFG.estrictoDudas && datos.motivo_duda) return desconocido(datos.motivo_duda);
+    return { cuenta: e.c, esDesconocido: false, motivo: datos.motivo_duda, coincidencias: e.coincidencias };
+  }
+
+  // Sin coincidencia fuerte: solo aceptamos si la IA eligió una cuenta
+  // y nuestra verificación encuentra una coincidencia parcial con ESA cuenta (y con ninguna otra).
+  const debiles = evals.filter((e) => e.debil);
+  if (idIA && debiles.length === 1 && debiles[0].c.id === idIA && !datos.motivo_duda) {
+    return { cuenta: debiles[0].c, esDesconocido: false, motivo: null, coincidencias: debiles[0].coincidencias };
+  }
+
+  return desconocido(
+    datos.motivo_duda ||
+      (idIA ? `La IA sugirió "${idIA}" pero no se pudo confirmar con los datos del receptor` : 'El receptor no coincide con ninguna cuenta configurada')
+  );
+}
+
+// ---------------------------------------------------------------------
+// 6. Preparar el archivo (achicar = pagar menos tokens)
+// ---------------------------------------------------------------------
+async function prepararParaClaude(buffer, mime) {
+  if (mime === 'application/pdf') {
+    let pdfBuf = buffer;
+    try {
+      const doc = await PDFDocument.load(buffer, { ignoreEncryption: true });
+      const total = doc.getPageCount();
+      if (total > CFG.maxPaginasPdf) {
+        const nuevo = await PDFDocument.create();
+        const idx = [...Array(CFG.maxPaginasPdf).keys()];
+        (await nuevo.copyPages(doc, idx)).forEach((p) => nuevo.addPage(p));
+        pdfBuf = Buffer.from(await nuevo.save());
+        log.info(`PDF de ${total} páginas: solo se analizan las primeras ${CFG.maxPaginasPdf}`);
+      }
+    } catch (e) {
+      log.warn('No pude recortar el PDF, lo mando entero: ' + e.message);
+    }
+    return {
+      ok: true,
+      bloque: { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdfBuf.toString('base64') } },
+    };
+  }
+
+  // Imagen
+  const meta = await sharp(buffer).metadata();
+  const ancho = meta.width || 0;
+  const alto = meta.height || 0;
+  if (Math.min(ancho, alto) < CFG.imgLadoMin) {
+    return { ok: false, motivo: `Imagen muy chica (${ancho}x${alto}), probablemente no es un comprobante` };
+  }
+  const jpg = await sharp(buffer)
+    .rotate()
+    .resize({ width: CFG.imgLadoMax, height: CFG.imgLadoMax, fit: 'inside', withoutEnlargement: true })
+    .jpeg({ quality: 85 })
+    .toBuffer();
+  return {
+    ok: true,
+    bloque: { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: jpg.toString('base64') } },
+  };
+}
+
+// ---------------------------------------------------------------------
+// 7. Telegram (opcional, por usuario)
+// ---------------------------------------------------------------------
+async function tg(metodo, cuerpo) {
+  if (!CFG.tgToken) throw new Error('Falta TELEGRAM_BOT_TOKEN');
+  const esForm = cuerpo instanceof FormData;
+  const res = await fetch(`https://api.telegram.org/bot${CFG.tgToken}/${metodo}`, {
+    method: 'POST',
+    headers: esForm ? undefined : { 'Content-Type': 'application/json' },
+    body: esForm ? cuerpo : JSON.stringify(cuerpo || {}),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!j.ok) throw new Error(`Telegram ${metodo}: ${j.description || res.status}`);
+  return j.result;
+}
+
+function armarResumen({ datos, decision, remitente, duplicado, uso }) {
+  const d = datos || {};
+  const o = d.origen_detectado || {};
+  const r = d.receptor_detectado || {};
+  const linea = (x) => [x.titular, x.banco_o_billetera, x.alias, x.cbu_cvu, x.cuit_cuil].filter(Boolean).join(' · ') || '—';
+  const partes = [
+    decision.esDesconocido ? '❓ <b>DESCONOCIDO / REVISAR</b>' : `✅ <b>${escHtml(decision.cuenta.nombre)}</b>`,
+    `💰 <b>${escHtml(formatearMonto(d.monto, d.moneda))}</b>`,
+    `📅 ${escHtml(d.fecha_hora || 'sin fecha')}`,
+    `👤 Pagador: ${escHtml(d.pagador || o.titular || '—')}`,
+    `⬅️ Origen: ${escHtml(linea(o))}`,
+    `➡️ Receptor: ${escHtml(linea(r))}`,
+    `🔢 Op.: ${escHtml(d.numero_operacion || '—')}`,
+    `📱 WhatsApp: ${escHtml(remitente || '—')}`,
+  ];
+  if (decision.coincidencias?.length) partes.push(`🔎 Coincide por: ${escHtml(decision.coincidencias.join(', '))}`);
+  if (decision.motivo) partes.push(`⚠️ ${escHtml(decision.motivo)}`);
+  if (duplicado) partes.push(`🔁 <b>Posible duplicado</b>: la op. ${escHtml(d.numero_operacion)} ya llegó el ${escHtml(duplicado)}`);
+  if (uso) partes.push(`<i>IA: ${uso.entrada}+${uso.salida} tokens ≈ US$ ${uso.costo_usd.toFixed(5)}</i>`);
+  let txt = partes.join('\n');
+  if (txt.length > 1000) txt = txt.slice(0, 997) + '…';
+  return txt;
+}
+
+async function enviarATelegram({ esp, cuenta, buffer, nombreArchivo, mime, caption }) {
+  const chatId = cuenta.telegram_chat_id || esp.cfg.telegram_chat_id;
+  if (!CFG.tgToken || !chatId) return null; // este usuario no usa Telegram
+  const threadId = cuenta.telegram_thread_id || null;
+  const base = () => {
+    const f = new FormData();
+    f.append('chat_id', String(chatId));
+    if (threadId) f.append('message_thread_id', String(threadId));
+    f.append('caption', caption);
+    f.append('parse_mode', 'HTML');
+    return f;
+  };
+  const blob = new Blob([buffer], { type: mime });
+  if (mime.startsWith('image/') && CFG.enviarImagenComo === 'foto' && buffer.length < 10 * 1024 * 1024) {
+    try {
+      const f = base();
+      f.append('photo', blob, nombreArchivo);
+      return await tg('sendPhoto', f);
+    } catch (e) {
+      log.warn('sendPhoto falló, lo mando como documento: ' + e.message);
+    }
+  }
+  const f = base();
+  f.append('document', blob, nombreArchivo);
+  return tg('sendDocument', f);
+}
+
+async function avisarTelegram(esp, texto) {
+  if (!CFG.tgToken || !esp.cfg.telegram_chat_id) return;
+  const cuerpo = { chat_id: esp.cfg.telegram_chat_id, text: texto, parse_mode: 'HTML' };
+  if (esp.cfg.telegram_avisos_thread_id) cuerpo.message_thread_id = Number(esp.cfg.telegram_avisos_thread_id);
+  await tg('sendMessage', cuerpo).catch((e) => log.warn('No pude avisar por Telegram: ' + e.message));
+}
+
+// ---------------------------------------------------------------------
+// 8. Guardado (carpeta por cuenta; los dudosos en "desconocidos/")
+// ---------------------------------------------------------------------
+async function guardarLocal({ esp, cuenta, buffer, ext, datos, hash }) {
+  const mes = new Date().toISOString().slice(0, 7);
+  const dir = path.join(esp.archivosDir, cuenta.id, mes);
+  await asegurarDir(dir);
+  const fecha = (datos?.fecha_hora || new Date().toISOString()).replace(/[:T]/g, '-').replace(/[^0-9-]/g, '').slice(0, 16);
+  const monto = datos?.monto != null ? String(datos.monto).replace('.', ',') : 'sinmonto';
+  const op = soloDigitos(datos?.numero_operacion).slice(-10) || 'sinop';
+  const archivo = path.join(dir, `${fecha}_${monto}_${op}_${hash.slice(0, 8)}.${ext}`);
+  await fsp.writeFile(archivo, buffer);
+  return archivo;
+}
+
+// ---------------------------------------------------------------------
+// 9. Proceso completo de UN archivo
+// ---------------------------------------------------------------------
+async function procesarArchivo({ esp, buffer, mime, nombreOriginal, remitente, enviar = true }) {
+  const cuentasCfg = esp.cuentasCfg;
+  const hash = sha256(buffer);
+  const ext = mime === 'application/pdf' ? 'pdf' : mime.split('/')[1].replace('jpeg', 'jpg');
+  const nombreArchivo = nombreOriginal || `comprobante_${hash.slice(0, 8)}.${ext}`;
+
+  if (esp.procesados.hashes[hash]) {
+    log.info(`[${esp.id}] Archivo repetido (ya procesado el ${esp.procesados.hashes[hash].fecha}); no se vuelve a analizar.`);
+    return null;
+  }
+
+  let datos = null;
+  let uso = null;
+  let decision;
+
+  const prep = await prepararParaClaude(buffer, mime);
+  if (!prep.ok) {
+    log.info(`[${esp.id}] Descartado sin usar IA: ${prep.motivo}`);
+    esp.procesados.hashes[hash] = { fecha: new Date().toISOString(), destino: 'descartado' };
+    await esp.guardarProcesados();
+    return null;
+  }
+
+  if (esp.gastoHoy() >= CFG.limiteDiarioUsd) {
+    decision = { cuenta: cuentasCfg.desconocido, esDesconocido: true, motivo: `Límite diario de IA alcanzado (US$ ${CFG.limiteDiarioUsd}); sin analizar`, coincidencias: [] };
+  } else {
+    try {
+      ({ datos, uso } = await analizarConClaude(prep.bloque, esp));
+      decision = decidirDestino(datos, cuentasCfg);
+    } catch (e) {
+      log.error(`[${esp.id}] Error analizando con Claude: ${e.message}`);
+      decision = { cuenta: cuentasCfg.desconocido, esDesconocido: true, motivo: 'Error al analizar: ' + e.message, coincidencias: [] };
+    }
+  }
+
+  let duplicado = null;
+  const op = datos?.numero_operacion ? soloDigitos(datos.numero_operacion) || datos.numero_operacion : null;
+  if (op && esp.procesados.operaciones[op]) duplicado = esp.procesados.operaciones[op].slice(0, 16).replace('T', ' ');
+
+  const caption = armarResumen({ datos, decision, remitente, duplicado, uso });
+  const rutaLocal = await guardarLocal({ esp, cuenta: decision.cuenta, buffer, ext, datos, hash });
+
+  if (enviar) {
+    try {
+      await enviarATelegram({ esp, cuenta: decision.cuenta, buffer, nombreArchivo, mime, caption });
+    } catch (e) {
+      log.error(`[${esp.id}] No se pudo mandar a Telegram (queda igual en la app): ${e.message}`);
+    }
+  }
+
+  esp.procesados.hashes[hash] = { fecha: new Date().toISOString(), destino: decision.cuenta.id };
+  if (op && !esp.procesados.operaciones[op]) esp.procesados.operaciones[op] = new Date().toISOString();
+  await esp.guardarProcesados();
+  await esp.registrar({
+    hash,
+    remitente,
+    destino: decision.cuenta.id,
+    motivo: decision.esDesconocido ? decision.motivo || 'Revisar' : null,
+    aviso: !decision.esDesconocido ? decision.motivo || null : null,
+    duplicado,
+    mime,
+    nombreArchivo,
+    datos,
+    uso,
+    rutaLocal,
+  });
+
+  log.info(
+    `[${esp.id}] ${decision.esDesconocido ? 'DESCONOCIDO' : 'OK'} -> ${decision.cuenta.nombre} | ${formatearMonto(datos?.monto, datos?.moneda)} | gasto hoy US$ ${esp.gastoHoy().toFixed(4)}`
+  );
+  return { datos, decision, caption, uso };
+}
+
+// ---------------------------------------------------------------------
+// 10. WhatsApp (Baileys): una conexión por usuario
+// ---------------------------------------------------------------------
+const MIMES_OK = new Set(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']);
+
+function desenvolver(message) {
+  let m = message;
+  for (let i = 0; i < 6 && m; i++) {
+    const inner =
+      m.ephemeralMessage?.message ||
+      m.viewOnceMessage?.message ||
+      m.viewOnceMessageV2?.message ||
+      m.viewOnceMessageV2Extension?.message ||
+      m.documentWithCaptionMessage?.message ||
+      m.editedMessage?.message;
+    if (!inner) break;
+    m = inner;
+  }
+  return m;
+}
+
+function detectarMedia(contenido) {
+  if (!contenido) return null;
+  if (contenido.imageMessage) {
+    const mime = (contenido.imageMessage.mimetype || 'image/jpeg').split(';')[0];
+    return { mime, nombre: null, bytes: Number(contenido.imageMessage.fileLength || 0) };
+  }
+  if (contenido.documentMessage) {
+    const d = contenido.documentMessage;
+    let mime = (d.mimetype || '').split(';')[0].toLowerCase();
+    const nombre = d.fileName || null;
+    if (!MIMES_OK.has(mime) && nombre) {
+      const e = nombre.toLowerCase().split('.').pop();
+      mime = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[e] || mime;
+    }
+    return { mime, nombre, bytes: Number(d.fileLength || 0) };
+  }
+  return null; // stickers, audios, videos, texto: se ignoran
+}
+
+let cola = Promise.resolve();
+const encolar = (fn) => {
+  cola = cola.then(fn).catch((e) => log.error('Error en la cola: ' + (e?.stack || e)));
+};
+
+let waVersion = null;
+async function versionWA() {
+  if (waVersion) return waVersion;
+  try {
+    ({ version: waVersion } = await fetchLatestBaileysVersion());
+  } catch {
+    waVersion = undefined;
+  }
+  return waVersion;
+}
+
+// Arranca (o reinicia) la conexión de WhatsApp de un usuario.
+// Si nunca se vinculó, muestra QR / código en la app y se detiene sola si nadie lo escanea.
+async function iniciarWhatsApp(esp) {
+  if (esp.sock) {
+    try {
+      esp.sock.end(undefined);
+    } catch {
+      /* ya estaba cerrada */
+    }
+    esp.sock = null;
+  }
+  await asegurarDir(esp.authDir);
+  const { state, saveCreds } = await useMultiFileAuthState(esp.authDir);
+  const sock = makeWASocket({
+    version: await versionWA(),
+    auth: state,
+    logger: logWA.child({ espacio: esp.id }),
+    browser: Browsers?.macOS ? Browsers.macOS('Google Chrome') : ['Mac OS', 'Google Chrome', '14.4.1'], // el código de vinculación exige un navegador válido
+    markOnlineOnConnect: false, // así el celular sigue recibiendo notificaciones
+    qrTimeout: CFG.qrSegundos * 1000,
+    syncFullHistory: false,
+  });
+  esp.sock = sock;
+  esp.estado = 'conectando';
+  let codigoPedido = false;
+
+  sock.ev.on('creds.update', saveCreds);
+
+  sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+    if (esp.sock !== sock) return; // conexión vieja
+    if (qr) {
+      esp.qr = qr;
+      esp.estado = 'esperando vinculación';
+      const numero = esp.numeroPedido || esp.cfg.whatsapp_numero;
+      if (esp.numeroPedido && !codigoPedido && !state.creds?.registered) {
+        codigoPedido = true;
+        try {
+          esp.codigo = await sock.requestPairingCode(numero);
+          log.info(`[${esp.id}] Código de vinculación generado para ...${String(numero).slice(-4)} (largo ${String(numero).length})`);
+        } catch (e) {
+          log.warn(`[${esp.id}] No pude pedir código de vinculación: ${e.message}`);
+        }
+      }
+    }
+    if (connection === 'open') {
+      Object.assign(esp, { qr: null, codigo: null, numeroPedido: null, estado: 'conectado', intento: 0, error: null });
+      log.info(`[${esp.id}] ✅ WhatsApp conectado`);
+      if (esp.avisoEnviado) {
+        esp.avisoEnviado = false;
+        await avisarTelegram(esp, '✅ WhatsApp vinculado de nuevo. Sigo leyendo comprobantes.');
+      }
+    }
+    if (connection === 'close') {
+      const code = lastDisconnect?.error?.output?.statusCode;
+      log.info(`[${esp.id}] Conexión cerrada: código ${code} · ${lastDisconnect?.error?.message || ''}`);
+      esp.sock = null;
+      esp.qr = null;
+      if (code === DisconnectReason.restartRequired) {
+        // Pasa siempre justo después de escanear el QR o poner el código: hay que reconectar enseguida
+        esp.estado = 'conectando';
+        esp.codigo = null;
+        log.info(`[${esp.id}] Vinculado: reconectando…`);
+        setTimeout(() => !esp.sock && iniciarWhatsApp(esp).catch((e) => log.error(e.message)), 500);
+        return;
+      }
+      if (code === DisconnectReason.loggedOut && !esp.vinculado()) {
+        // Falló un intento de vinculación (código vencido o rechazado): limpiar y dejar listo para reintentar
+        await fsp.rename(esp.authDir, esp.authDir + '_fallida_' + Date.now()).catch(() => {});
+        Object.assign(esp, { estado: 'sin vincular', codigo: null, error: 'WhatsApp no aceptó la vinculación. Probá de nuevo.' });
+        log.warn(`[${esp.id}] Vinculación rechazada por WhatsApp.`);
+        return;
+      }
+      if (code === DisconnectReason.loggedOut) {
+        esp.estado = 'sin vincular';
+        esp.codigo = null;
+        await fsp.rename(esp.authDir, esp.authDir + '_cerrada_' + Date.now()).catch(() => {});
+        log.error(`[${esp.id}] La sesión de WhatsApp se cerró desde el celular.`);
+        if (!esp.avisoEnviado) {
+          esp.avisoEnviado = true;
+          await avisarTelegram(esp, '⚠️ <b>WhatsApp se desvinculó.</b> Mientras tanto no se leen comprobantes.\nVinculalo de nuevo desde la app: <b>Ajustes → WhatsApp</b>.');
+        }
+      } else if (esp.vinculado()) {
+        const espera = Math.min(60_000, 2000 * 2 ** esp.intento++);
+        esp.estado = 'reconectando';
+        log.warn(`[${esp.id}] Conexión cerrada (código ${code}). Reintento en ${espera / 1000}s`);
+        setTimeout(() => !esp.sock && iniciarWhatsApp(esp).catch((e) => log.error(e.message)), espera);
+      } else {
+        // Nunca se vinculó y nadie escaneó el QR a tiempo: se frena hasta que lo pidan desde la app
+        esp.estado = 'sin vincular';
+        esp.codigo = null;
+        log.info(`[${esp.id}] No se vinculó a tiempo. Se puede volver a intentar desde la app.`);
+      }
+    }
+  });
+
+  sock.ev.on('messages.upsert', ({ messages, type }) => {
+    if (type !== 'notify') return; // ignora historial viejo
+    for (const msg of messages) {
+      const jid = msg.key?.remoteJid || '';
+      if (msg.key?.fromMe) continue;
+      if (jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) continue;
+      if (CFG.ignorarGrupos && jid.endsWith('@g.us')) continue;
+
+      const contenido = desenvolver(msg.message);
+      const media = detectarMedia(contenido);
+      if (!media || !MIMES_OK.has(media.mime)) continue;
+      if (media.bytes && (media.bytes < CFG.minBytes || media.bytes > CFG.maxMb * 1024 * 1024)) continue;
+
+      const numero = (msg.key.senderPn || msg.key.remoteJidAlt || msg.key.participant || jid).split('@')[0].split(':')[0];
+      const remitente = `${msg.pushName || 'Sin nombre'} (+${numero})`;
+
+      encolar(async () => {
+        const buffer = await downloadMediaMessage(
+          { ...msg, message: contenido },
+          'buffer',
+          {},
+          { logger: pino({ level: 'warn' }), reuploadRequest: sock.updateMediaMessage }
+        );
+        if (buffer.length < CFG.minBytes || buffer.length > CFG.maxMb * 1024 * 1024) return;
+        log.info(`[${esp.id}] 📥 ${media.mime} de ${remitente}`);
+        await procesarArchivo({ esp, buffer, mime: media.mime, nombreOriginal: media.nombre, remitente });
+      });
+    }
+  });
+  return sock;
+}
+
+async function desvincularWhatsApp(esp) {
+  if (esp.sock) {
+    try {
+      await esp.sock.logout();
+    } catch {
+      /* ignore */
+    }
+  }
+  esp.sock = null;
+  await fsp.rename(esp.authDir, esp.authDir + '_cerrada_' + Date.now()).catch(() => {});
+  Object.assign(esp, { estado: 'sin vincular', qr: null, codigo: null });
+}
+
+// ---------------------------------------------------------------------
+// 11. Usuarios y sesiones (contraseñas guardadas con hash, nunca en texto)
+// ---------------------------------------------------------------------
+function hashClave(clave, salt = crypto.randomBytes(16).toString('hex')) {
+  const hash = crypto.scryptSync(String(clave), salt, 64).toString('hex');
+  return { salt, hash };
+}
+function claveOk(u, clave) {
+  const { hash } = hashClave(clave, u.salt);
+  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(u.hash, 'hex'));
+}
+function esLocal(req) {
+  if (req.headers['x-forwarded-for']) return false;
+  const ip = req.socket.remoteAddress || '';
+  return ip === '::1' || ip.startsWith('127.') || ip.startsWith('::ffff:127.');
+}
+const USUARIO_OK = /^[a-z0-9][a-z0-9._-]{1,29}$/;
+async function crearUsuarioDatos({ usuario, nombre, clave, espacio, admin = false }) {
+  usuario = String(usuario || '').trim().toLowerCase();
+  if (!USUARIO_OK.test(usuario)) throw new Error('Usuario inválido: solo letras minúsculas, números, punto o guion (2 a 30)');
+  if (String(clave || '').length < 8) throw new Error('La contraseña necesita al menos 8 caracteres');
+  const us = await leerUsuarios();
+  if (us.some((u) => u.usuario === usuario)) throw new Error('Ese usuario ya existe');
+  espacio = espacio || slug(usuario);
+  if (!ID_OK.test(espacio)) throw new Error('Espacio inválido');
+  if (us.some((u) => u.espacio === espacio)) throw new Error('Ese espacio ya es de otro usuario');
+  us.push({ usuario, espacio, admin, ...hashClave(clave), creado: new Date().toISOString() });
+  await guardarUsuarios(us);
+  const esp = await obtenerEspacio(espacio);
+  if (nombre) {
+    esp.cfg.nombre = String(nombre).trim().slice(0, 40);
+    await esp.guardarConfig();
+  }
+  return { usuario, espacio };
+}
+const leerUsuarios = async () => (await leerJson(CFG.usuariosPath, { usuarios: [] })).usuarios || [];
+const guardarUsuarios = (usuarios) => escribirJson(CFG.usuariosPath, { usuarios });
+
+let sesiones = {}; // token -> { usuario, espacio, exp }
+const DIA = 86400000;
+async function cargarSesiones() {
+  sesiones = await leerJson(CFG.sesionesPath, {});
+  const ahora = Date.now();
+  for (const [t, s] of Object.entries(sesiones)) if (s.exp < ahora) delete sesiones[t];
+}
+const guardarSesiones = () => escribirJson(CFG.sesionesPath, sesiones);
+
+const intentosLogin = new Map(); // ip -> { n, desde }
+function demasiadosIntentos(ip) {
+  const r = intentosLogin.get(ip) || { n: 0, desde: Date.now() };
+  if (Date.now() - r.desde > 10 * 60000) Object.assign(r, { n: 0, desde: Date.now() });
+  r.n++;
+  intentosLogin.set(ip, r);
+  return r.n > 8;
+}
+
+function enviarJson(res, codigo, obj) {
+  res.writeHead(codigo, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(obj));
+}
+async function leerCuerpo(req) {
+  let txt = '';
+  for await (const ch of req) {
+    txt += ch;
+    if (txt.length > 10000) break;
+  }
+  try {
+    return JSON.parse(txt || '{}');
+  } catch {
+    return {};
+  }
+}
+// ---------------------------------------------------------------------
+// 12. Servidor web: la APP (cada usuario ve solo lo suyo)
+// ---------------------------------------------------------------------
+const APP_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'app');
+const TZ = 'America/Argentina/Buenos_Aires';
+const diaAR = (d) => new Date(d).toLocaleDateString('en-CA', { timeZone: TZ });
+
+function leerCookies(req) {
+  return Object.fromEntries(
+    (req.headers.cookie || '')
+      .split(';')
+      .map((c) => c.trim())
+      .filter(Boolean)
+      .map((c) => [c.slice(0, c.indexOf('=')), c.slice(c.indexOf('=') + 1)])
+  );
+}
+function sesionDe(req) {
+  const t = leerCookies(req).nayes_sesion;
+  const s = t && sesiones[t];
+  if (!s || s.exp < Date.now()) return null;
+  return { token: t, ...s };
+}
+const esHttps = (req) => req.headers['x-forwarded-proto'] === 'https';
+const ipDe = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+
+function enPeriodo(ts, periodo) {
+  const d = diaAR(ts);
+  const hoyAR = diaAR(Date.now());
+  if (periodo === 'hoy') return d === hoyAR;
+  if (periodo === 'mes') return d.slice(0, 7) === hoyAR.slice(0, 7);
+  if (periodo === 'semana') return Date.now() - new Date(ts).getTime() < 7 * DIA;
+  return true;
+}
+function aVista(c, esp) {
+  const d = c.datos || {};
+  const cuenta = esp.cuentasCfg.cuentas.find((x) => x.id === c.destino);
+  return {
+    hash: c.hash,
+    ts: c.ts,
+    cuenta_id: c.destino,
+    cuenta: cuenta ? cuenta.nombre : 'Desconocido / Revisar',
+    revisar: !cuenta,
+    motivo: cuenta ? null : c.motivo || (c.destino !== 'desconocidos' ? 'La cuenta ya no existe' : 'Revisar'),
+    aviso: c.aviso || null,
+    duplicado: c.duplicado || null,
+    monto: typeof d.monto === 'number' ? d.monto : null,
+    moneda: d.moneda || 'ARS',
+    fecha_hora: d.fecha_hora || null,
+    pagador: d.pagador || d.origen_detectado?.titular || null,
+    origen: d.origen_detectado || null,
+    receptor: d.receptor_detectado || null,
+    numero_operacion: d.numero_operacion || null,
+    remitente: c.remitente || null,
+    mime: c.mime || (String(c.rutaLocal || '').endsWith('.pdf') ? 'application/pdf' : 'image/jpeg'),
+    tiene_archivo: Boolean(c.rutaLocal),
+  };
+}
+function listar(esp, { periodo = 'todo', cuenta = null } = {}) {
+  return [...esp.comprobantes.values()]
+    .filter((c) => enPeriodo(c.ts, periodo))
+    .map((c) => aVista(c, esp))
+    .filter((v) => !cuenta || (cuenta === 'revisar' ? v.revisar : v.cuenta_id === cuenta))
+    .sort((a, b) => (a.ts < b.ts ? 1 : -1));
+}
+
+// Limpia una cuenta que llega desde la app
+function limpiarCuenta(c, existentes) {
+  const nombre = String(c.nombre || '').trim().slice(0, 80);
+  if (!nombre) throw new Error('La cuenta necesita un nombre');
+  const items = (v) =>
+    lista(Array.isArray(v) ? v : String(v || '').split(/[\n,;]+/))
+      .map((x) => String(x).trim())
+      .filter(Boolean)
+      .slice(0, 10);
+  const pistas = {
+    alias: items(c.pistas?.alias),
+    titular: items(c.pistas?.titular),
+    cbu_cvu: items(c.pistas?.cbu_cvu).map(soloDigitos).filter(Boolean),
+    cuit: items(c.pistas?.cuit).map(soloDigitos).filter(Boolean),
+    banco: items(c.pistas?.banco),
+  };
+  for (const cb of pistas.cbu_cvu) if (cb.length !== 22) throw new Error(`El CBU/CVU ${cb} no tiene 22 números`);
+  for (const ct of pistas.cuit) if (ct.length !== 11) throw new Error(`El CUIT ${ct} no tiene 11 números`);
+  if (!pistas.alias.length && !pistas.cbu_cvu.length && !pistas.cuit.length && !pistas.titular.length) {
+    throw new Error('Cargá al menos un alias, CBU/CVU, CUIT o titular');
+  }
+  const previa = existentes.find((x) => x.id === c.id);
+  let id = previa ? previa.id : slug(nombre) || 'cuenta';
+  if (!previa) {
+    let n = 2;
+    const base = id;
+    while (existentes.some((x) => x.id === id) || id === 'desconocidos' || id === 'revisar') id = `${base}_${n++}`;
+  }
+  return { ...(previa || {}), id, nombre, pistas };
+}
+
+const TIPOS = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+};
+
+function iniciarServidor() {
+  const srv = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://x');
+      const p = url.pathname;
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Referrer-Policy', 'same-origin');
+
+      if (p === '/estado') {
+        const n = [...espacios.values()].filter((e) => e.estado === 'conectado').length;
+        return res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end(`Comprobantes: OK (${n} WhatsApp conectados)`);
+      }
+
+      // --- Primer usuario (solo si no hay ninguno y desde la misma compu) ---
+      if (p === '/api/setup' && req.method === 'GET') {
+        const vacio = !(await leerUsuarios()).length;
+        return enviarJson(res, 200, { necesita: vacio, local: esLocal(req), conCodigo: Boolean(CFG.codigoInstalacion) });
+      }
+      if (p === '/api/setup' && req.method === 'POST') {
+        if ((await leerUsuarios()).length) return enviarJson(res, 400, { error: 'Ya hay usuarios creados' });
+        if (req.headers['content-type'] !== 'application/json') return enviarJson(res, 415, { error: 'JSON' });
+        const b = await leerCuerpo(req);
+        const codigoOk =
+          CFG.codigoInstalacion &&
+          String(b.codigo || '').length === CFG.codigoInstalacion.length &&
+          crypto.timingSafeEqual(Buffer.from(String(b.codigo)), Buffer.from(CFG.codigoInstalacion));
+        if (!esLocal(req) && !codigoOk) {
+          if (demasiadosIntentos(ipDe(req))) return enviarJson(res, 429, { error: 'Demasiados intentos. Esperá unos minutos.' });
+          return enviarJson(res, 403, { error: CFG.codigoInstalacion ? 'Código de instalación incorrecto' : 'El primer usuario se crea desde la compu donde corre el programa' });
+        }
+        const espacioLibre = fs.existsSync(path.join(CFG.espaciosDir, 'nayes')) ? 'nayes' : null;
+        try {
+          await crearUsuarioDatos({ usuario: b.usuario, nombre: b.nombre, clave: b.clave, espacio: espacioLibre, admin: true });
+          return enviarJson(res, 200, { ok: true });
+        } catch (e) {
+          return enviarJson(res, 400, { error: e.message });
+        }
+      }
+
+      // --- Login / logout ---
+      if (p === '/api/login' && req.method === 'POST') {
+        if (demasiadosIntentos(ipDe(req))) return enviarJson(res, 429, { error: 'Demasiados intentos. Esperá unos minutos.' });
+        const { usuario, clave } = await leerCuerpo(req);
+        const u = (await leerUsuarios()).find((x) => x.usuario === String(usuario || '').trim().toLowerCase());
+        if (!u || !claveOk(u, clave || '')) return enviarJson(res, 401, { error: 'Usuario o contraseña incorrectos' });
+        intentosLogin.delete(ipDe(req));
+        const token = crypto.randomBytes(32).toString('hex');
+        sesiones[token] = { usuario: u.usuario, espacio: u.espacio, exp: Date.now() + 60 * DIA };
+        await guardarSesiones();
+        res.setHeader('Set-Cookie', `nayes_sesion=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 86400}${esHttps(req) ? '; Secure' : ''}`);
+        return enviarJson(res, 200, { ok: true });
+      }
+      if (p === '/api/logout' && req.method === 'POST') {
+        const s = sesionDe(req);
+        if (s) {
+          delete sesiones[s.token];
+          await guardarSesiones();
+        }
+        res.setHeader('Set-Cookie', 'nayes_sesion=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+        return enviarJson(res, 200, { ok: true });
+      }
+
+      // --- API privada: todo se resuelve dentro del espacio del usuario ---
+      if (p.startsWith('/api/')) {
+        const s = sesionDe(req);
+        if (!s) return enviarJson(res, 401, { error: 'login' });
+        if (req.method === 'POST' && req.headers['content-type'] !== 'application/json') return enviarJson(res, 415, { error: 'JSON' });
+        const esp = await obtenerEspacio(s.espacio);
+
+        const usuarios = await leerUsuarios();
+        const yo = usuarios.find((u) => u.usuario === s.usuario);
+        if (!yo) {
+          delete sesiones[s.token];
+          return enviarJson(res, 401, { error: 'login' });
+        }
+        if (p === '/api/yo') {
+          return enviarJson(res, 200, { usuario: s.usuario, admin: Boolean(yo.admin), nombre: esp.cfg.nombre || s.usuario, whatsapp: esp.estado, cuentas: esp.cuentasCfg.cuentas.length });
+        }
+        if (p.startsWith('/api/admin/')) {
+          if (!yo.admin) return enviarJson(res, 403, { error: 'Solo el administrador' });
+          if (p === '/api/admin/claves' && req.method === 'GET') {
+            return enviarJson(res, 200, { anthropic: Boolean(CFG.anthropicKey), telegram: Boolean(CFG.tgToken) });
+          }
+          if (p === '/api/admin/claves' && req.method === 'POST') {
+            const b = await leerCuerpo(req);
+            const k = leerClavesGuardadas();
+            if (b.anthropic) {
+              const v = String(b.anthropic).trim();
+              if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(v)) return enviarJson(res, 400, { error: 'La clave de Claude no tiene el formato correcto (empieza con sk-ant-)' });
+              k.anthropic = v;
+              CFG.anthropicKey = v;
+              anthropic = new Anthropic({ apiKey: v, maxRetries: 4 });
+            }
+            if (b.telegram) {
+              const v = String(b.telegram).trim();
+              if (!/^\d{6,}:[A-Za-z0-9_-]{30,}$/.test(v)) return enviarJson(res, 400, { error: 'El token de Telegram no tiene el formato correcto' });
+              k.telegram = v;
+              CFG.tgToken = v;
+            }
+            await escribirJson(CLAVES_PATH, k);
+            await fsp.chmod(CLAVES_PATH, 0o600).catch(() => {});
+            log.info('Claves actualizadas desde la app');
+            return enviarJson(res, 200, { ok: true, anthropic: Boolean(CFG.anthropicKey), telegram: Boolean(CFG.tgToken) });
+          }
+          if (p === '/api/admin/registro') {
+            const txt = await fsp.readFile(path.join(DATA_DIR, 'programa.log'), 'utf8').catch(() => '');
+            const lineas = txt.trim().split('\n').slice(-400).map((l) => {
+              try {
+                const j = JSON.parse(l);
+                const hora = new Date(j.time).toLocaleString('es-AR', { timeZone: TZ });
+                const extra = j.err ? ' · ' + (j.err.message || '') : '';
+                return `${hora} ${j.espacio ? '[' + j.espacio + '] ' : ''}${j.msg || ''}${extra}`;
+              } catch {
+                return l;
+              }
+            });
+            return enviarJson(res, 200, { lineas: lineas.reverse() });
+          }
+          return enviarJson(res, 404, { error: 'No existe' });
+        }
+        if (p.startsWith('/api/usuarios')) {
+          if (!yo.admin) return enviarJson(res, 403, { error: 'Solo el administrador' });
+          if (p === '/api/usuarios') {
+            const lista = await Promise.all(
+              usuarios.map(async (u) => {
+                const e = await obtenerEspacio(u.espacio);
+                return { usuario: u.usuario, nombre: e.cfg.nombre || u.usuario, admin: Boolean(u.admin), whatsapp: e.estado, yo: u.usuario === s.usuario };
+              })
+            );
+            return enviarJson(res, 200, { usuarios: lista });
+          }
+          if (p === '/api/usuarios/crear' && req.method === 'POST') {
+            const b = await leerCuerpo(req);
+            try {
+              await crearUsuarioDatos({ usuario: b.usuario, nombre: b.nombre, clave: b.clave });
+              return enviarJson(res, 200, { ok: true });
+            } catch (e) {
+              return enviarJson(res, 400, { error: e.message });
+            }
+          }
+          if (p === '/api/usuarios/borrar' && req.method === 'POST') {
+            const { usuario } = await leerCuerpo(req);
+            if (usuario === s.usuario) return enviarJson(res, 400, { error: 'No podés borrar tu propio usuario' });
+            const u = usuarios.find((x) => x.usuario === usuario);
+            if (!u) return enviarJson(res, 404, { error: 'No existe' });
+            const e = espacios.get(u.espacio);
+            if (e?.sock) {
+              try {
+                e.sock.end(undefined);
+              } catch {
+                /* ignore */
+              }
+              e.sock = null;
+            }
+            await guardarUsuarios(usuarios.filter((x) => x.usuario !== usuario));
+            for (const [t, x] of Object.entries(sesiones)) if (x.usuario === usuario) delete sesiones[t];
+            await guardarSesiones();
+            return enviarJson(res, 200, { ok: true }); // sus datos quedan guardados en data/espacios por si acaso
+          }
+          if (p === '/api/usuarios/clave' && req.method === 'POST') {
+            const { usuario, clave } = await leerCuerpo(req);
+            const u = usuarios.find((x) => x.usuario === usuario);
+            if (!u) return enviarJson(res, 404, { error: 'No existe' });
+            if (String(clave || '').length < 8) return enviarJson(res, 400, { error: 'La contraseña necesita al menos 8 caracteres' });
+            Object.assign(u, hashClave(clave));
+            await guardarUsuarios(usuarios);
+            for (const [t, x] of Object.entries(sesiones)) if (x.usuario === usuario) delete sesiones[t];
+            await guardarSesiones();
+            return enviarJson(res, 200, { ok: true });
+          }
+        }
+        if (p === '/api/resumen') {
+          const periodo = url.searchParams.get('periodo') || 'hoy';
+          const items = listar(esp, { periodo });
+          const porCuenta = esp.cuentasCfg.cuentas.map((c) => {
+            const its = items.filter((i) => i.cuenta_id === c.id);
+            return { id: c.id, nombre: c.nombre, cant: its.length, total: its.reduce((t, i) => t + (i.monto || 0), 0) };
+          });
+          porCuenta.sort((a, b) => b.total - a.total || b.cant - a.cant);
+          const rev = items.filter((i) => i.revisar);
+          return enviarJson(res, 200, {
+            periodo,
+            total: items.filter((i) => !i.revisar).reduce((t, i) => t + (i.monto || 0), 0),
+            cantidad: items.length,
+            ordenados: items.length - rev.length,
+            revisar: rev.length,
+            revisarLista: rev.slice(0, 3),
+            cuentas: porCuenta,
+            whatsapp: esp.estado,
+          });
+        }
+        if (p === '/api/cuentas') {
+          return enviarJson(res, 200, { cuentas: esp.cuentasCfg.cuentas.map((c) => ({ id: c.id, nombre: c.nombre, pistas: c.pistas })) });
+        }
+        if (p === '/api/cuentas/guardar' && req.method === 'POST') {
+          const { cuenta } = await leerCuerpo(req);
+          try {
+            const limpia = limpiarCuenta(cuenta || {}, esp.cuentasCfg.cuentas);
+            const i = esp.cuentasCfg.cuentas.findIndex((x) => x.id === limpia.id);
+            if (i >= 0) esp.cuentasCfg.cuentas[i] = limpia;
+            else {
+              if (esp.cuentasCfg.cuentas.length >= 50) throw new Error('Máximo 50 cuentas');
+              esp.cuentasCfg.cuentas.push(limpia);
+            }
+            await esp.guardarCuentas();
+            return enviarJson(res, 200, { ok: true, id: limpia.id });
+          } catch (e) {
+            return enviarJson(res, 400, { error: e.message });
+          }
+        }
+        if (p === '/api/cuentas/borrar' && req.method === 'POST') {
+          const { id } = await leerCuerpo(req);
+          esp.cuentasCfg.cuentas = esp.cuentasCfg.cuentas.filter((x) => x.id !== id);
+          await esp.guardarCuentas();
+          return enviarJson(res, 200, { ok: true });
+        }
+        if (p === '/api/comprobantes') {
+          const periodo = url.searchParams.get('periodo') || 'todo';
+          const cuenta = url.searchParams.get('cuenta') || null;
+          const q = (url.searchParams.get('q') || '').toLowerCase().trim();
+          let items = listar(esp, { periodo, cuenta });
+          if (q) items = items.filter((i) => [i.pagador, i.remitente, i.numero_operacion, i.cuenta, String(i.monto ?? '')].join(' ').toLowerCase().includes(q));
+          return enviarJson(res, 200, { items: items.slice(0, 300) });
+        }
+        if (p === '/api/comprobante') {
+          const c = esp.comprobantes.get(url.searchParams.get('h') || '');
+          if (!c) return enviarJson(res, 404, { error: 'No existe' });
+          return enviarJson(res, 200, aVista(c, esp));
+        }
+        if (p === '/api/archivo') {
+          const c = esp.comprobantes.get(url.searchParams.get('h') || '');
+          if (!c || !c.rutaLocal) return enviarJson(res, 404, { error: 'Sin archivo' });
+          const ruta = path.resolve(c.rutaLocal);
+          if (!ruta.startsWith(path.resolve(esp.archivosDir) + path.sep)) return enviarJson(res, 403, { error: 'Ruta inválida' });
+          const buf = await fsp.readFile(ruta).catch(() => null);
+          if (!buf) return enviarJson(res, 404, { error: 'Archivo no encontrado' });
+          res.writeHead(200, {
+            'Content-Type': aVista(c, esp).mime,
+            'Cache-Control': 'private, max-age=86400',
+            'Content-Disposition': `inline; filename="${path.basename(ruta)}"`,
+          });
+          return res.end(buf);
+        }
+        if (p === '/api/asignar' && req.method === 'POST') {
+          const { hash, cuenta } = await leerCuerpo(req);
+          const c = esp.comprobantes.get(String(hash || ''));
+          const valida = cuenta === 'desconocidos' || esp.cuentasCfg.cuentas.some((x) => x.id === cuenta);
+          if (!c || !valida) return enviarJson(res, 400, { error: 'Datos inválidos' });
+          await esp.registrar({ tipo: 'reasignar', hash: c.hash, destino: cuenta });
+          return enviarJson(res, 200, { ok: true });
+        }
+        if (p === '/api/whatsapp') {
+          return enviarJson(res, 200, { estado: esp.estado, hayQr: Boolean(esp.qr), qrId: esp.qr ? sha256(esp.qr).slice(0, 12) : null, qrSegundos: CFG.qrSegundos, codigo: esp.codigo, error: esp.error || null, numero: esp.cfg.whatsapp_numero || '' });
+        }
+        if (p === '/api/whatsapp/qr.png') {
+          if (!esp.qr) return enviarJson(res, 404, { error: 'Sin QR' });
+          const png = await QRCode.toBuffer(esp.qr, { width: 360, margin: 2 });
+          res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+          return res.end(png);
+        }
+        if (p === '/api/whatsapp/vincular' && req.method === 'POST') {
+          const { numero } = await leerCuerpo(req);
+          if (esp.estado === 'conectado') return enviarJson(res, 400, { error: 'Ya está conectado' });
+          const n = soloDigitos(numero);
+          if (numero && (n.length < 10 || n.length > 15)) return enviarJson(res, 400, { error: 'Número inválido. Ej: 5491123456789' });
+          esp.codigo = null;
+          esp.error = null;
+          esp.numeroPedido = n || null;
+          if (esp.sock) {
+            try {
+              esp.sock.end(undefined);
+            } catch {
+              /* ignore */
+            }
+            esp.sock = null;
+          }
+          if (!esp.vinculado() && fs.existsSync(esp.authDir)) {
+            await fsp.rm(esp.authDir, { recursive: true, force: true }).catch(() => fsp.rename(esp.authDir, esp.authDir + '_vieja_' + Date.now()));
+          }
+          if (n) {
+            esp.cfg.whatsapp_numero = n;
+            await esp.guardarConfig();
+          }
+          await iniciarWhatsApp(esp);
+          return enviarJson(res, 200, { ok: true });
+        }
+        if (p === '/api/whatsapp/desvincular' && req.method === 'POST') {
+          await desvincularWhatsApp(esp);
+          return enviarJson(res, 200, { ok: true });
+        }
+        if (p === '/api/clave' && req.method === 'POST') {
+          const { actual, nueva } = await leerCuerpo(req);
+          if (String(nueva || '').length < 8) return enviarJson(res, 400, { error: 'La contraseña nueva necesita al menos 8 caracteres' });
+          const u = usuarios.find((x) => x.usuario === s.usuario);
+          if (!u || !claveOk(u, actual || '')) return enviarJson(res, 400, { error: 'La contraseña actual no es correcta' });
+          Object.assign(u, hashClave(nueva));
+          await guardarUsuarios(usuarios);
+          for (const [t, x] of Object.entries(sesiones)) if (x.usuario === s.usuario && t !== s.token) delete sesiones[t];
+          await guardarSesiones();
+          return enviarJson(res, 200, { ok: true });
+        }
+        return enviarJson(res, 404, { error: 'No existe' });
+      }
+
+      // --- Archivos de la app ---
+      const archivo = p === '/' ? 'index.html' : p.slice(1);
+      if (!/^[a-z0-9._-]+$/i.test(archivo)) return res.writeHead(404).end('No encontrado');
+      const buf = await fsp.readFile(path.join(APP_DIR, archivo)).catch(() => null);
+      if (!buf) return res.writeHead(404).end('No encontrado');
+      res.writeHead(200, {
+        'Content-Type': TIPOS[path.extname(archivo)] || 'application/octet-stream',
+        'Cache-Control': 'no-cache',
+      });
+      res.end(buf);
+    } catch (e) {
+      log.error('Error en el servidor web: ' + e.message);
+      if (!res.headersSent) res.writeHead(500).end('Error');
+    }
+  });
+  srv.on('error', (e) => {
+    if (e.code === 'EADDRINUSE') log.error(`⚠️ El puerto ${CFG.puerto} está ocupado por otro programa. Cambiá PORT en el .env.`);
+    else log.error('Servidor web: ' + e.message);
+  });
+  srv.listen(CFG.puerto, CFG.host, () => log.info(`📱 App de comprobantes: http://localhost:${CFG.puerto}`));
+}
+
+// ---------------------------------------------------------------------
+// 13. Herramientas de consola
+// ---------------------------------------------------------------------
+function preguntar(rl, texto, oculto = false) {
+  return new Promise((resolve) => {
+    if (!oculto) return rl.question(texto, resolve);
+    const salida = rl._writeToOutput;
+    // Muestra un * por cada letra en vez de la contraseña
+    rl._writeToOutput = (s) => {
+      if (s.includes(texto)) salida.call(rl, texto + '*'.repeat(rl.line.length));
+      else if (s === '\r\n' || s === '\n' || s === '\r') salida.call(rl, s);
+      else salida.call(rl, '*'.repeat(s.length));
+    };
+    rl.question(texto, (r) => {
+      rl._writeToOutput = salida;
+      rl.output.write('\n');
+      resolve(r);
+    });
+  });
+}
+
+async function crearUsuario() {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: Boolean(process.stdin.isTTY) });
+  try {
+    console.log('\n=== Crear usuario de la app de comprobantes ===\n');
+    const usuario = slug(await preguntar(rl, 'Nombre de usuario (sin espacios, ej: naye): '));
+    if (!usuario) throw new Error('Usuario vacío');
+    const us = await leerUsuarios();
+    const existe = us.find((u) => u.usuario === usuario);
+    if (existe) console.log(`(El usuario "${usuario}" ya existe: se le va a cambiar la contraseña.)`);
+    let espacio = existe?.espacio;
+    if (!espacio) {
+      const sugerido = fs.existsSync(path.join(CFG.espaciosDir, 'nayes')) && !us.some((u) => u.espacio === 'nayes') ? 'nayes' : usuario;
+      espacio = slug((await preguntar(rl, `Espacio de datos [${sugerido}] (Enter para aceptar): `)) || sugerido);
+    }
+    if (!ID_OK.test(espacio)) throw new Error('Espacio inválido');
+    const nombre = existe ? null : (await preguntar(rl, 'Nombre para mostrar (ej: Nayes, Padrino): ')).trim();
+    const c1 = await preguntar(rl, 'Contraseña (mínimo 8 caracteres): ', true);
+    const c2 = await preguntar(rl, 'Repetí la contraseña: ', true);
+    if (c1.length < 8) throw new Error('La contraseña necesita al menos 8 caracteres');
+    if (c1 !== c2) throw new Error('Las contraseñas no coinciden');
+    if (existe) Object.assign(existe, hashClave(c1));
+    else us.push({ usuario, espacio, admin: !us.length, ...hashClave(c1), creado: new Date().toISOString() });
+    await guardarUsuarios(us);
+    const esp = await obtenerEspacio(espacio);
+    if (nombre) {
+      esp.cfg.nombre = nombre;
+      await esp.guardarConfig();
+    }
+    console.log(`\n✅ Listo. Usuario "${usuario}" → espacio "${espacio}". Ya puede entrar a la app.\n`);
+  } finally {
+    rl.close();
+  }
+}
+
+async function listarTemas() {
+  console.log('\nEscuchando Telegram 60 s. Escribí "/id" dentro de CADA tema del grupo...\n');
+  await tg('deleteWebhook', {}).catch(() => {});
+  let offset = 0;
+  const fin = Date.now() + 60_000;
+  const vistos = new Set();
+  while (Date.now() < fin) {
+    const ups = await tg('getUpdates', { offset, timeout: 20, allowed_updates: ['message'] });
+    for (const u of ups) {
+      offset = u.update_id + 1;
+      const m = u.message;
+      if (!m) continue;
+      const nombreTema = m.forum_topic_created?.name || m.reply_to_message?.forum_topic_created?.name || '(General o sin nombre)';
+      const clave = `${m.chat.id}:${m.message_thread_id || ''}`;
+      if (vistos.has(clave)) continue;
+      vistos.add(clave);
+      console.log(`Grupo: "${m.chat.title}"  chat_id=${m.chat.id}  | Tema: ${nombreTema}  message_thread_id=${m.is_topic_message ? m.message_thread_id : '(General)'}`);
+    }
+  }
+}
+
+async function crearTemas(esp) {
+  if (!esp.cfg.telegram_chat_id) throw new Error(`El espacio "${esp.id}" no tiene telegram_chat_id en su config.json`);
+  for (const c of [...esp.cuentasCfg.cuentas, esp.cuentasCfg.desconocido]) {
+    if (c.telegram_thread_id) continue;
+    const t = await tg('createForumTopic', { chat_id: esp.cfg.telegram_chat_id, name: c.nombre.slice(0, 128) });
+    c.telegram_thread_id = t.message_thread_id;
+    console.log(`Creado tema "${c.nombre}" -> ${t.message_thread_id}`);
+  }
+  await esp.guardarCuentas();
+}
+
+// ---------------------------------------------------------------------
+// 14. Arranque
+// ---------------------------------------------------------------------
+const argValor = (args, nombre) => {
+  const i = args.indexOf(nombre);
+  return i >= 0 ? args[i + 1] : null;
+};
+
+async function main() {
+  const args = process.argv.slice(2);
+  await asegurarDir(CFG.espaciosDir);
+  await migrarDatosViejos();
+
+  if (args.includes('--crear-usuario')) return crearUsuario();
+  if (args.includes('--listar-temas')) return listarTemas();
+  if (args.includes('--crear-temas')) return crearTemas(await obtenerEspacio(argValor(args, '--espacio') || 'nayes'));
+
+  const rutaProbar = argValor(args, '--probar');
+  if (rutaProbar) {
+    const esp = await obtenerEspacio(argValor(args, '--espacio') || 'nayes');
+    const buffer = await fsp.readFile(rutaProbar);
+    const e = rutaProbar.toLowerCase().split('.').pop();
+    const mime = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[e];
+    if (!mime) throw new Error('Formato no soportado: ' + e);
+    delete esp.procesados.hashes[sha256(buffer)];
+    const r = await procesarArchivo({ esp, buffer, mime, nombreOriginal: path.basename(rutaProbar), remitente: 'prueba local', enviar: args.includes('--enviar') });
+    console.log(JSON.stringify(r?.datos, null, 2));
+    console.log('\nDestino:', r?.decision?.cuenta?.nombre, '\n\n' + (r?.caption || '').replace(/<[^>]+>/g, ''));
+    return;
+  }
+
+  if (!CFG.anthropicKey) log.warn('⚠️ Falta la clave de Claude: cargala en la app (Ajustes → Claves) o en el .env');
+  await cargarSesiones();
+
+  // Carga todos los espacios y conecta los WhatsApp que ya estaban vinculados
+  const ids = (await fsp.readdir(CFG.espaciosDir, { withFileTypes: true })).filter((d) => d.isDirectory() && ID_OK.test(d.name)).map((d) => d.name);
+  for (const id of ids) {
+    const esp = await obtenerEspacio(id);
+    if (esp.vinculado()) iniciarWhatsApp(esp).catch((e) => log.error(`[${id}] ${e.message}`));
+    else log.info(`[${id}] WhatsApp sin vincular: vinculalo desde la app (Ajustes → WhatsApp).`);
+  }
+  const us = await leerUsuarios();
+  if (!us.length) log.warn(`⚠️ Todavía no hay usuarios: abrí http://localhost:${CFG.puerto} en esta compu para crear el primero.`);
+  iniciarServidor();
+}
+
+process.on('unhandledRejection', (e) => log.error('Promesa rechazada: ' + (e?.stack || e)));
+main().catch((e) => {
+  log.error(e?.stack || String(e));
+  process.exit(1);
+});

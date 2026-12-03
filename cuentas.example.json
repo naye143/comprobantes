@@ -1,0 +1,32 @@
+{
+  "cuentas": [
+    {
+      "id": "mp_nayes",
+      "nombre": "Mercado Pago Nayes",
+      "pistas": {
+        "alias": ["nayes.jeans.mp"],
+        "titular": ["Nombre Apellido"],
+        "cbu_cvu": ["0000003100000000000000"],
+        "cuit": ["27-00000000-0"],
+        "banco": ["Mercado Pago"]
+      },
+      "telegram_thread_id": null
+    },
+    {
+      "id": "galicia_papa",
+      "nombre": "Galicia (papá)",
+      "pistas": {
+        "alias": ["ALIAS.DEL.BANCO"],
+        "titular": ["Nombre Apellido"],
+        "cbu_cvu": ["0070000000000000000000"],
+        "cuit": ["20-00000000-0"],
+        "banco": ["Banco Galicia"]
+      },
+      "telegram_thread_id": null
+    }
+  ],
+  "desconocido": {
+    "nombre": "Desconocido / Revisar",
+    "telegram_thread_id": null
+  }
+}

@@ -1,0 +1,656 @@
+// App de comprobantes Nayes (sin librerías). Rutas:
+// #/            Resumen del día
+// #/cuentas     Lista de cuentas
+// #/c/<id>      Comprobantes de una cuenta (o "revisar")
+// #/todos       Buscar en todos
+// #/v/<hash>    Detalle de un comprobante
+
+const $app = document.getElementById('app');
+const $nav = document.getElementById('nav');
+const $badge = document.getElementById('badge');
+const $toast = document.getElementById('toast');
+
+const st = { periodo: 'hoy', cuentas: [], timer: null, yo: null };
+const postJson = (url, body) => api(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const plata = (n, moneda) =>
+  n == null ? 'Sin monto' : (moneda === 'USD' ? 'US$ ' : '$ ') + Number(n).toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+const hora = (ts) => new Date(ts).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
+const fechaCorta = (ts) => {
+  const d = new Date(ts);
+  const hoy = new Date();
+  if (d.toDateString() === hoy.toDateString()) return 'Hoy ' + hora(ts);
+  return d.toLocaleDateString('es-AR', { day: 'numeric', month: 'short' }) + ' ' + hora(ts);
+};
+const iniciales = (n) => n.replace(/[^A-Za-zÁÉÍÓÚÑáéíóúñ ]/g, ' ').split(' ').filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+const ICON = {
+  back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>',
+  share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7"/><path d="M12 3v12M7 8l5-5 5 5"/></svg>',
+  down: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5"/><path d="M5 20h14"/></svg>',
+};
+
+function toast(msg) {
+  $toast.textContent = msg;
+  $toast.hidden = false;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => ($toast.hidden = true), 2600);
+}
+
+async function api(url, opts) {
+  const r = await fetch(url, { credentials: 'same-origin', ...opts });
+  if (r.status === 401) throw Object.assign(new Error('login'), { login: true });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Error ' + r.status);
+  return r.json();
+}
+
+function marcarTab(tab) {
+  $nav.hidden = false;
+  for (const a of $nav.querySelectorAll('a')) {
+    if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+}
+
+function auto(fn) {
+  clearInterval(st.timer);
+  st.timer = setInterval(() => document.visibilityState === 'visible' && fn(true), 30000);
+}
+
+// ---------- Pantallas ----------
+
+async function vistaResumen(silencioso) {
+  marcarTab('resumen');
+  if (!silencioso) $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
+  const r = await api('/api/resumen?periodo=' + st.periodo);
+  $badge.hidden = !r.revisar;
+  $badge.textContent = r.revisar;
+  const max = Math.max(1, ...r.cuentas.map((c) => c.total));
+  const fecha = new Date().toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' });
+  const conectado = r.whatsapp === 'conectado';
+  const seg = ['hoy', 'semana', 'mes']
+    .map((p) => `<button data-p="${p}" aria-pressed="${p === st.periodo}">${p[0].toUpperCase() + p.slice(1)}</button>`)
+    .join('');
+  const visibles = r.cuentas.filter((c) => c.cant > 0);
+  const bars = (visibles.length ? visibles : r.cuentas.slice(0, 5))
+    .map(
+      (c) => `<a class="bar" href="#/c/${encodeURIComponent(c.id)}">
+        <div class="bar-row"><span>${esc(c.nombre)}<em>${c.cant}</em></span><span>${plata(c.total)}</span></div>
+        <div class="track"><div class="fill" style="width:${Math.round((c.total / max) * 100)}%"></div></div></a>`
+    )
+    .join('');
+  const rev = r.revisar
+    ? `<section class="warn" aria-label="Para revisar">
+        <div class="warn-h"><span>Para revisar (${r.revisar})</span><a href="#/c/revisar">Ver todos</a></div>
+        ${r.revisarLista
+          .map(
+            (i) => `<a class="warn-i" href="#/v/${i.hash}"><div style="min-width:0"><b>${plata(i.monto, i.moneda)}</b>
+              <small>${esc(i.motivo || 'No coincide con ninguna cuenta')}</small></div><span class="btn">Asignar</span></a>`
+          )
+          .join('')}
+      </section>`
+    : `<div class="ok-box">✓ Nada para revisar ${st.periodo === 'hoy' ? 'hoy' : 'en este período'}</div>`;
+  $app.innerHTML = `
+    <header class="hero">
+      <div class="hero-top"><small>${esc(fecha[0].toUpperCase() + fecha.slice(1))}</small><div class="seg" role="group" aria-label="Período">${seg}</div></div>
+      <span class="total-lbl">Total recibido</span>
+      <span class="total num">${plata(r.total)}</span>
+      <span class="sub">${r.cantidad} comprobantes · ${r.ordenados} ordenados · ${r.revisar} para revisar</span>
+      <a class="pill" href="#/ajustes/whatsapp" style="text-decoration:none"><span class="dot ${conectado ? '' : 'off'}"></span>WhatsApp ${conectado ? 'conectado' : esc(r.whatsapp)}</a>
+    </header>
+    ${!r.cuentas.length ? `<a class="aviso-cta" href="#/ajustes/cuentas"><span>Cargá tus cuentas (alias, CBU, CUIT) para que los comprobantes se ordenen solos</span><span class="btn pri">Cargar</span></a>` : ''}
+    ${!conectado && r.whatsapp !== 'reconectando' ? `<a class="aviso-cta" href="#/ajustes/whatsapp"><span>Vinculá tu WhatsApp Business para empezar a recibir comprobantes</span><span class="btn pri">Vincular</span></a>` : ''}
+    <div class="sec"><h2>Por cuenta</h2><a href="#/cuentas">Ver todas</a></div>
+    <div class="bars">${bars || '<p class="empty">Todavía no llegaron comprobantes.</p>'}</div>
+    ${rev}`;
+  $app.querySelectorAll('.seg button').forEach((b) =>
+    b.addEventListener('click', () => {
+      st.periodo = b.dataset.p;
+      vistaResumen();
+    })
+  );
+  auto(vistaResumen);
+}
+
+async function vistaCuentas() {
+  marcarTab('cuentas');
+  const r = await api('/api/resumen?periodo=' + st.periodo);
+  $app.innerHTML = `
+    <div class="top"><h1>Cuentas</h1></div>
+    <div class="chips" role="group" aria-label="Período">${['hoy', 'semana', 'mes']
+      .map((p) => `<button class="chip" data-p="${p}" aria-pressed="${p === st.periodo}">${p[0].toUpperCase() + p.slice(1)}</button>`)
+      .join('')}</div>
+    <div class="accs">
+      <a class="acc" href="#/c/revisar" style="background:var(--warn-bg);border-color:var(--warn-bd)">
+        <div class="ini" style="background:#FCE9CC;color:#6E4200">!</div>
+        <div class="acc-b"><b>Desconocido / Revisar</b><small>No coinciden con ninguna cuenta</small></div>
+        <div class="acc-r">${r.revisar}</div></a>
+      ${r.cuentas
+        .map(
+          (c) => `<a class="acc" href="#/c/${encodeURIComponent(c.id)}"><div class="ini">${esc(iniciales(c.nombre))}</div>
+          <div class="acc-b"><b>${esc(c.nombre)}</b><small>${c.cant} comprobante${c.cant === 1 ? '' : 's'}</small></div>
+          <div class="acc-r">${plata(c.total)}</div></a>`
+        )
+        .join('')}
+    </div>`;
+  $app.querySelectorAll('.chip').forEach((b) =>
+    b.addEventListener('click', () => {
+      st.periodo = b.dataset.p;
+      vistaCuentas();
+    })
+  );
+  auto(vistaCuentas);
+}
+
+function tarjeta(i) {
+  const esPdf = i.mime === 'application/pdf';
+  const thumb = !i.tiene_archivo
+    ? 'SIN<br>FOTO'
+    : esPdf
+      ? 'PDF'
+      : `<img src="/api/archivo?h=${i.hash}" alt="" loading="lazy">`;
+  return `<article class="card ${i.revisar ? 'rev' : ''}">
+    <a class="thumb" href="#/v/${i.hash}" aria-label="Ver comprobante">${thumb}</a>
+    <div class="card-b">
+      <div class="card-t"><span class="tag ${i.revisar ? 'rev' : ''}">${esc(i.revisar ? 'REVISAR' : i.cuenta)}</span><span>${fechaCorta(i.ts)}</span></div>
+      <span class="monto num">${plata(i.monto, i.moneda)}</span>
+      <span class="who">${esc(i.pagador || i.remitente || 'Pagador sin identificar')}</span>
+      ${i.revisar ? `<span class="motivo">${esc(i.motivo || '')}</span>` : ''}
+      ${i.duplicado ? `<span class="motivo">Posible duplicado (op. ya recibida)</span>` : ''}
+      <div class="acts">
+        ${i.tiene_archivo ? `<button class="btn pri" data-share="${i.hash}">${ICON.share}Compartir</button>` : ''}
+        <a class="btn" href="#/v/${i.hash}">${i.revisar ? 'Asignar' : 'Ver'}</a>
+      </div>
+    </div></article>`;
+}
+
+function engancharCompartir(items) {
+  $app.querySelectorAll('[data-share]').forEach((b) =>
+    b.addEventListener('click', () => compartir(items.find((x) => x.hash === b.dataset.share)))
+  );
+}
+
+async function vistaLista(cuentaId, silencioso) {
+  const esRev = cuentaId === 'revisar';
+  marcarTab(esRev ? 'revisar' : 'cuentas');
+  if (!st.cuentas.length) st.cuentas = (await api('/api/cuentas')).cuentas;
+  const nombre = esRev ? 'Para revisar' : st.cuentas.find((c) => c.id === cuentaId)?.nombre || 'Cuenta';
+  const periodo = esRev ? 'todo' : st.periodo;
+  if (!silencioso) $app.innerHTML = `<div class="top"><a class="icon-btn" href="#/" aria-label="Volver">${ICON.back}</a><h1>${esc(nombre)}</h1></div><div class="skel"></div><div class="skel"></div>`;
+  const { items } = await api(`/api/comprobantes?cuenta=${encodeURIComponent(cuentaId)}&periodo=${periodo}`);
+  const total = items.reduce((s, i) => s + (i.monto || 0), 0);
+  $app.innerHTML = `
+    <div class="top"><a class="icon-btn" href="#/" aria-label="Volver">${ICON.back}</a><h1>${esc(nombre)}</h1></div>
+    ${esRev ? '' : `<div class="chips" role="group" aria-label="Período">${['hoy', 'semana', 'mes', 'todo']
+      .map((p) => `<button class="chip" data-p="${p}" aria-pressed="${p === st.periodo}">${p === 'todo' ? 'Todo' : p[0].toUpperCase() + p.slice(1)}</button>`)
+      .join('')}</div>`}
+    <p class="resumen-lista">${items.length} comprobante${items.length === 1 ? '' : 's'}${esRev ? '' : ' · ' + plata(total)}</p>
+    <div class="list">${items.map(tarjeta).join('') || `<p class="empty">${esRev ? '✓ No hay nada para revisar.' : 'No hay comprobantes en este período.'}</p>`}</div>`;
+  $app.querySelectorAll('.chip').forEach((b) =>
+    b.addEventListener('click', () => {
+      st.periodo = b.dataset.p;
+      vistaLista(cuentaId);
+    })
+  );
+  engancharCompartir(items);
+  auto((s) => vistaLista(cuentaId, s));
+}
+
+async function vistaTodos() {
+  marcarTab('todos');
+  clearInterval(st.timer);
+  $app.innerHTML = `
+    <div class="top"><h1>Buscar</h1></div>
+    <form class="search" role="search"><label for="q" class="sr" hidden>Buscar</label>
+      <input id="q" type="search" placeholder="Monto, nombre, nº de operación…" autocomplete="off"></form>
+    <div id="res" class="list"></div>`;
+  const $q = document.getElementById('q');
+  const $res = document.getElementById('res');
+  const buscar = async () => {
+    const { items } = await api('/api/comprobantes?periodo=todo&q=' + encodeURIComponent($q.value));
+    $res.innerHTML = items.slice(0, 100).map(tarjeta).join('') || '<p class="empty">Sin resultados.</p>';
+    engancharCompartir(items);
+  };
+  let t;
+  $q.addEventListener('input', () => {
+    clearTimeout(t);
+    t = setTimeout(buscar, 250);
+  });
+  $app.querySelector('form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    buscar();
+  });
+  buscar();
+}
+
+async function vistaDetalle(hash) {
+  clearInterval(st.timer);
+  if (!st.cuentas.length) st.cuentas = (await api('/api/cuentas')).cuentas;
+  const i = await api('/api/comprobante?h=' + encodeURIComponent(hash));
+  marcarTab(i.revisar ? 'revisar' : 'cuentas');
+  const fila = (k, v) => (v ? `<div class="dato"><span>${k}</span><span>${esc(v)}</span></div>` : '');
+  const linea = (o) => (o ? [o.titular, o.banco_o_billetera, o.alias, o.cbu_cvu, o.cuit_cuil].filter(Boolean).join(' · ') : '');
+  const esPdf = i.mime === 'application/pdf';
+  const visor = !i.tiene_archivo
+    ? '<p class="empty">El archivo no está guardado en esta compu.</p>'
+    : esPdf
+      ? `<iframe src="/api/archivo?h=${i.hash}" title="Comprobante PDF"></iframe>`
+      : `<img src="/api/archivo?h=${i.hash}" alt="Comprobante de ${esc(plata(i.monto, i.moneda))}">`;
+  const opciones = [`<option value="desconocidos"${i.revisar ? ' selected' : ''}>Desconocido / Revisar</option>`]
+    .concat(st.cuentas.map((c) => `<option value="${esc(c.id)}"${c.id === i.cuenta_id ? ' selected' : ''}>${esc(c.nombre)}</option>`))
+    .join('');
+  $app.innerHTML = `
+    <div class="top"><button class="icon-btn" id="volver" aria-label="Volver">${ICON.back}</button><h1>${esc(plata(i.monto, i.moneda))}</h1></div>
+    ${i.tiene_archivo ? `<div class="bar-acts"><button class="btn pri big" id="sh">${ICON.share}Compartir</button>
+      <a class="btn big" href="/api/archivo?h=${i.hash}" download>${ICON.down}Descargar</a></div>` : ''}
+    <div class="asig"><label for="cta">${i.revisar ? 'Asignar a una cuenta' : 'Cuenta'}</label>
+      <select id="cta">${opciones}</select></div>
+    ${i.revisar && i.motivo ? `<div class="warn" style="margin-top:12px">${esc(i.motivo)}</div>` : ''}
+    <div class="datos">
+      ${fila('Cuenta', i.cuenta)}
+      ${fila('Fecha del pago', i.fecha_hora ? i.fecha_hora.replace('T', ' ') : '')}
+      ${fila('Recibido', fechaCorta(i.ts))}
+      ${fila('Pagador', i.pagador)}
+      ${fila('Origen', linea(i.origen))}
+      ${fila('Receptor', linea(i.receptor))}
+      ${fila('Nº de operación', i.numero_operacion)}
+      ${fila('Lo mandó', i.remitente)}
+      ${fila('Aviso', i.aviso)}
+    </div>
+    <div class="viewer">${visor}</div>`;
+  document.getElementById('volver').addEventListener('click', () => (history.length > 1 ? history.back() : (location.hash = '#/')));
+  document.getElementById('sh')?.addEventListener('click', () => compartir(i));
+  document.getElementById('cta').addEventListener('change', async (e) => {
+    try {
+      await postJson('/api/asignar', { hash: i.hash, cuenta: e.target.value });
+      toast('Listo: movido a ' + e.target.selectedOptions[0].textContent);
+      vistaDetalle(hash);
+    } catch (err) {
+      toast('No se pudo mover: ' + err.message);
+    }
+  });
+}
+
+async function vistaLogin() {
+  $nav.hidden = true;
+  clearInterval(st.timer);
+  st.yo = null;
+  st.cuentas = [];
+  const setup = await fetch('/api/setup').then((r) => r.json()).catch(() => ({}));
+  if (setup.necesita) return vistaPrimerUsuario(setup.local, setup.conCodigo);
+  $app.innerHTML = `<form class="login"><h1 class="num" style="color:var(--acc);font-size:32px">Comprobantes</h1>
+    <p style="margin:0;color:var(--tx2)">Entrá con tu usuario para ver tus comprobantes.</p>
+    <div class="campo"><label for="usr">Usuario</label><input id="usr" autocomplete="username" autocapitalize="none" required></div>
+    <div class="campo"><label for="clave">Contraseña</label><input id="clave" type="password" autocomplete="current-password" required></div>
+    <button class="btn pri big" type="submit">Entrar</button></form>`;
+  $app.querySelector('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const r = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ usuario: document.getElementById('usr').value, clave: document.getElementById('clave').value }),
+    });
+    if (r.ok) {
+      location.hash = '#/';
+      router();
+    } else toast((await r.json().catch(() => ({}))).error || 'No se pudo entrar');
+  });
+}
+
+function vistaPrimerUsuario(local, conCodigo) {
+  if (!local && !conCodigo) {
+    $app.innerHTML = `<div class="login"><h1 class="num" style="color:var(--acc)">Comprobantes</h1>
+      <p>Todavía no hay usuarios. El primero se crea desde la compu donde corre el programa.</p></div>`;
+    return;
+  }
+  $app.innerHTML = `<form class="login" id="fs"><h1 class="num" style="color:var(--acc);font-size:30px">Bienvenida 👋</h1>
+    <p style="margin:0;color:var(--tx2)">Creá tu usuario. Vas a ser la administradora: después podés crear el de otras personas desde Ajustes.</p>
+    ${local ? '' : '<div class="campo"><label for="cod">Código de instalación</label><input id="cod" required autocomplete="off" autocapitalize="none"><small>Está en el instalador que pegaste en Oracle</small></div>'}
+    <div class="campo"><label for="nom">Tu nombre</label><input id="nom" required maxlength="40" placeholder="Ej: Nayes"></div>
+    <div class="campo"><label for="usr">Usuario</label><input id="usr" required autocapitalize="none" autocomplete="username" placeholder="Ej: naye"><small>Sin espacios ni mayúsculas</small></div>
+    <div class="campo"><label for="clave">Contraseña</label><input id="clave" type="password" minlength="8" autocomplete="new-password" required><small>Mínimo 8 caracteres</small></div>
+    <div class="campo"><label for="clave2">Repetí la contraseña</label><input id="clave2" type="password" minlength="8" autocomplete="new-password" required></div>
+    <button class="btn pri big" type="submit">Crear y entrar</button></form>`;
+  document.getElementById('fs').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const v = (x) => document.getElementById(x).value;
+    if (v('clave') !== v('clave2')) return toast('Las contraseñas no coinciden');
+    const r = await fetch('/api/setup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nombre: v('nom'), usuario: v('usr').trim().toLowerCase(), clave: v('clave'), codigo: document.getElementById('cod')?.value.trim() }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return toast(j.error || 'No se pudo crear');
+    const l = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ usuario: v('usr').trim().toLowerCase(), clave: v('clave') }),
+    });
+    if (l.ok) {
+      toast('¡Listo! Usuario creado');
+      location.hash = '#/';
+      router();
+    }
+  });
+}
+
+async function vistaUsuarios() {
+  marcarTab('ajustes');
+  clearInterval(st.timer);
+  const { usuarios } = await api('/api/usuarios');
+  $app.innerHTML = `
+    <div class="top"><a class="icon-btn" href="#/ajustes" aria-label="Volver">${ICON.back}</a><h1>Usuarios</h1></div>
+    <p class="resumen-lista" style="padding-top:12px">Cada usuario tiene su propio WhatsApp, sus cuentas y sus comprobantes. No ve los de los demás.</p>
+    <div class="accs">${usuarios
+      .map(
+        (u) => `<div class="acc"><div class="ini">${esc(iniciales(u.nombre))}</div>
+        <div class="acc-b"><b>${esc(u.nombre)}${u.yo ? ' (vos)' : ''}</b><small>${esc(u.usuario)} · WhatsApp: ${esc(u.whatsapp)}</small></div>
+        ${u.yo ? '' : `<div style="display:flex;flex-direction:column;gap:6px"><button class="btn" data-clave="${esc(u.usuario)}">Clave</button><button class="btn peligro" data-borrar="${esc(u.usuario)}">Borrar</button></div>`}</div>`
+      )
+      .join('')}</div>
+    <form class="form" id="fu"><h2 style="font-size:17px">Crear usuario</h2>
+      <div class="campo"><label for="nom">Nombre</label><input id="nom" required maxlength="40" placeholder="Ej: Padrino"></div>
+      <div class="campo"><label for="usr">Usuario</label><input id="usr" required autocapitalize="none" placeholder="Ej: padrino"><small>Sin espacios ni mayúsculas</small></div>
+      <div class="campo"><label for="clave">Contraseña</label><input id="clave" type="password" minlength="8" autocomplete="new-password" required><small>Mínimo 8. Después la puede cambiar desde su app.</small></div>
+      <button class="btn pri big" type="submit">Crear usuario</button></form>`;
+  const v = (x) => document.getElementById(x).value;
+  document.getElementById('fu').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await postJson('/api/usuarios/crear', { nombre: v('nom'), usuario: v('usr').trim().toLowerCase(), clave: v('clave') });
+      toast('Usuario creado');
+      vistaUsuarios();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+  $app.querySelectorAll('[data-borrar]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      if (!confirm(`¿Borrar el usuario "${b.dataset.borrar}"? No va a poder entrar más. Sus datos quedan guardados en la compu.`)) return;
+      try {
+        await postJson('/api/usuarios/borrar', { usuario: b.dataset.borrar });
+        toast('Usuario borrado');
+        vistaUsuarios();
+      } catch (err) {
+        toast(err.message);
+      }
+    })
+  );
+  $app.querySelectorAll('[data-clave]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const nueva = prompt(`Contraseña nueva para "${b.dataset.clave}" (mínimo 8):`);
+      if (!nueva) return;
+      try {
+        await postJson('/api/usuarios/clave', { usuario: b.dataset.clave, clave: nueva });
+        toast('Contraseña cambiada');
+      } catch (err) {
+        toast(err.message);
+      }
+    })
+  );
+}
+
+async function vistaClaves() {
+  marcarTab('ajustes');
+  clearInterval(st.timer);
+  const k = await api('/api/admin/claves');
+  const est = (ok) => `<span class="estado ${ok ? 'ok' : ''}">${ok ? 'Cargada' : 'Falta'}</span>`;
+  $app.innerHTML = `
+    <div class="top"><a class="icon-btn" href="#/ajustes" aria-label="Volver">${ICON.back}</a><h1>Claves del servidor</h1></div>
+    <p class="resumen-lista" style="padding-top:12px">Por seguridad, las claves guardadas nunca se muestran. Si pegás una nueva, reemplaza a la anterior.</p>
+    <form class="form" id="fk">
+      <div class="campo"><label for="ka">Clave de Claude ${est(k.anthropic)}</label><input id="ka" type="password" autocomplete="off" placeholder="sk-ant-..."><small>De console.anthropic.com → API Keys</small></div>
+      <div class="campo"><label for="kt">Token del bot de Telegram (opcional) ${est(k.telegram)}</label><input id="kt" type="password" autocomplete="off" placeholder="123456:ABC..."><small>De @BotFather</small></div>
+      <button class="btn pri big" type="submit">Guardar</button>
+    </form>`;
+  document.getElementById('fk').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = { anthropic: document.getElementById('ka').value.trim(), telegram: document.getElementById('kt').value.trim() };
+    if (!body.anthropic && !body.telegram) return toast('Pegá al menos una clave');
+    try {
+      await postJson('/api/admin/claves', body);
+      toast('Claves guardadas');
+      vistaClaves();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+}
+
+async function vistaRegistro() {
+  marcarTab('ajustes');
+  clearInterval(st.timer);
+  const { lineas } = await api('/api/admin/registro');
+  $app.innerHTML = `
+    <div class="top"><a class="icon-btn" href="#/ajustes" aria-label="Volver">${ICON.back}</a><h1>Registro</h1><button class="icon-btn" id="rec" aria-label="Actualizar">↻</button></div>
+    <p class="resumen-lista" style="padding-top:12px">Lo más nuevo arriba. Sirve para revisar problemas.</p>
+    <pre style="margin:12px 16px;padding:12px;background:var(--bg2);border-radius:12px;font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-word">${esc(lineas.join('\n')) || 'Vacío'}</pre>`;
+  document.getElementById('rec').addEventListener('click', vistaRegistro);
+}
+
+// ---------- Ajustes ----------
+async function vistaAjustes() {
+  marcarTab('ajustes');
+  clearInterval(st.timer);
+  const yo = (st.yo = await api('/api/yo'));
+  const ok = yo.whatsapp === 'conectado';
+  $app.innerHTML = `
+    <div class="top"><h1>Ajustes</h1></div>
+    <div class="yo"><b>${esc(yo.nombre)}</b><small>Usuario: ${esc(yo.usuario)}</small></div>
+    <div class="menu">
+      <a href="#/ajustes/whatsapp"><span>WhatsApp Business<small>De acá salen los comprobantes</small></span><span class="estado ${ok ? 'ok' : ''}">${ok ? 'Conectado' : esc(yo.whatsapp)}</span></a>
+      <a href="#/ajustes/cuentas"><span>Mis cuentas<small>Alias, CBU/CVU y CUIT donde te pagan</small></span><span class="estado ok">${yo.cuentas}</span></a>
+      ${yo.admin ? '<a href="#/ajustes/usuarios"><span>Usuarios<small>Crear o borrar usuarios</small></span><span aria-hidden="true">›</span></a>' : ''}
+      ${yo.admin ? '<a href="#/ajustes/claves"><span>Claves del servidor<small>Claude y Telegram</small></span><span aria-hidden="true">›</span></a>' : ''}
+      ${yo.admin ? '<a href="#/ajustes/registro"><span>Registro<small>Lo que hizo el programa (para revisar problemas)</small></span><span aria-hidden="true">›</span></a>' : ''}
+      <a href="#/ajustes/clave"><span>Cambiar contraseña</span><span aria-hidden="true">›</span></a>
+      <button class="item" id="salir"><span>Cerrar sesión</span><span aria-hidden="true">›</span></button>
+    </div>`;
+  document.getElementById('salir').addEventListener('click', async () => {
+    await fetch('/api/logout', { method: 'POST' });
+    vistaLogin();
+  });
+}
+
+async function vistaWhatsApp(silencioso) {
+  marcarTab('ajustes');
+  const w = await api('/api/whatsapp');
+  const firma = [w.estado, w.qrId, w.codigo, w.error].join('|');
+  if (silencioso && firma === st.waFirma) return; // nada cambió: no recargar la pantalla
+  st.waFirma = firma;
+  const volver = `<div class="top"><a class="icon-btn" href="#/ajustes" aria-label="Volver">${ICON.back}</a><h1>WhatsApp Business</h1></div>`;
+  let cuerpo;
+  if (w.estado === 'conectado') {
+    cuerpo = `<div class="qr-box"><span class="estado ok" style="font-size:15px">✓ Conectado</span>
+      <p style="margin:0">Los comprobantes que te manden por WhatsApp aparecen solos en la app.</p>
+      <button class="btn peligro" id="desv">Desvincular</button></div>`;
+  } else if (w.codigo) {
+    cuerpo = `<div class="qr-box"><span>Tu código de vinculación</span><span class="codigo">${esc(w.codigo)}</span>
+      <ol class="pasos"><li>En el celu, abrí <b>WhatsApp Business</b> → <b>Ajustes</b> → <b>Dispositivos vinculados</b>.</li>
+      <li>Tocá <b>Vincular dispositivo</b> y abajo <b>Vincular con número de teléfono</b>.</li><li>Escribí este código.</li></ol>
+      <small style="color:var(--tx2)">Vence en unos minutos. Si vence, pedí otro.</small>
+      <button class="btn" id="otra">Pedir otro / usar QR</button></div>`;
+  } else if (w.hayQr) {
+    cuerpo = `<div class="qr-box"><img src="/api/whatsapp/qr.png?t=${Date.now()}" alt="Código QR para vincular WhatsApp">
+      <ol class="pasos"><li>En el celu, abrí <b>WhatsApp Business</b> → <b>Ajustes</b> → <b>Dispositivos vinculados</b>.</li>
+      <li>Tocá <b>Vincular dispositivo</b> y apuntá la cámara a este QR.</li></ol>
+      <small style="color:var(--tx2)">Este QR dura unos ${Math.round((w.qrSegundos || 120) / 60)} minutos. Si vence, aparece otro solo.</small></div>
+      <p class="resumen-lista" style="padding:0 20px">¿Estás en el mismo celu que tiene WhatsApp? Usá un código:</p>
+      <form class="form" id="fnum"><div class="campo"><label for="num">Número de WhatsApp Business</label>
+      <input id="num" inputmode="numeric" placeholder="5491123456789" value="${esc(w.numero)}"><small>Con 54 9 y característica, sin espacios ni +</small></div>
+      <button class="btn pri big" type="submit">Pedir código</button></form>`;
+  } else if (w.estado === 'conectando' || w.estado === 'reconectando') {
+    cuerpo = `<div class="qr-box"><span>Conectando…</span></div>`;
+  } else {
+    cuerpo = `<div class="qr-box"><p style="margin:0">Vinculá el WhatsApp Business donde te mandan los comprobantes. Es como abrir WhatsApp Web: tu celu sigue funcionando igual.</p>
+      <button class="btn pri big" id="qr" style="width:100%">Mostrar QR</button></div>
+      <form class="form" id="fnum"><div class="campo"><label for="num">O vincular con código (desde el mismo celu)</label>
+      <input id="num" inputmode="numeric" placeholder="5491123456789" value="${esc(w.numero)}"><small>Número del WhatsApp Business, con 54 9 y característica</small></div>
+      <button class="btn big" type="submit">Pedir código</button></form>`;
+  }
+  $app.innerHTML = volver + (w.error ? `<div class="warn" style="margin-top:12px">${esc(w.error)}</div>` : '') + cuerpo;
+  const vincular = async (numero) => {
+    try {
+      await postJson('/api/whatsapp/vincular', numero ? { numero } : {});
+      toast(numero ? 'Pidiendo código…' : 'Generando QR…');
+      setTimeout(() => vistaWhatsApp(true), 2500);
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+  document.getElementById('qr')?.addEventListener('click', () => vincular());
+  document.getElementById('otra')?.addEventListener('click', () => vincular());
+  document.getElementById('fnum')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    vincular(document.getElementById('num').value);
+  });
+  document.getElementById('desv')?.addEventListener('click', async () => {
+    if (!confirm('¿Desvincular WhatsApp? Dejan de llegar comprobantes hasta que lo vuelvas a vincular.')) return;
+    await postJson('/api/whatsapp/desvincular');
+    vistaWhatsApp();
+  });
+  clearInterval(st.timer);
+  if (w.estado !== 'conectado' && w.estado !== 'sin vincular') {
+    st.timer = setInterval(() => {
+      if (document.getElementById('num') === document.activeElement) return; // no interrumpir si está escribiendo
+      vistaWhatsApp(true);
+    }, 5000);
+  }
+}
+
+async function vistaMisCuentas() {
+  marcarTab('ajustes');
+  clearInterval(st.timer);
+  const { cuentas } = await api('/api/cuentas');
+  st.cuentas = cuentas;
+  const det = (c) =>
+    [...c.pistas.alias, ...c.pistas.cbu_cvu.map((x) => '…' + x.slice(-4)), ...c.pistas.cuit.map((x) => 'CUIT ' + x)].slice(0, 3).join(' · ');
+  $app.innerHTML = `
+    <div class="top"><a class="icon-btn" href="#/ajustes" aria-label="Volver">${ICON.back}</a><h1>Mis cuentas</h1></div>
+    <p class="resumen-lista" style="padding-top:12px">Cargá cada cuenta donde te pagan. Si un comprobante no coincide con ninguna, va a <b>Revisar</b>.</p>
+    <div class="accs">
+      ${cuentas
+        .map(
+          (c) => `<a class="acc" href="#/ajustes/cuenta/${encodeURIComponent(c.id)}"><div class="ini">${esc(iniciales(c.nombre))}</div>
+          <div class="acc-b"><b>${esc(c.nombre)}</b><small>${esc(det(c))}</small></div><span aria-hidden="true">›</span></a>`
+        )
+        .join('') || '<p class="empty">Todavía no cargaste cuentas.</p>'}
+    </div>
+    <div style="padding:0 16px"><a class="btn pri big" style="width:100%" href="#/ajustes/cuenta/nueva">+ Agregar cuenta</a></div>`;
+}
+
+async function vistaEditarCuenta(id) {
+  marcarTab('ajustes');
+  clearInterval(st.timer);
+  if (!st.cuentas.length || !st.cuentas[0].pistas) st.cuentas = (await api('/api/cuentas')).cuentas;
+  const c = st.cuentas.find((x) => x.id === id) || { id: null, nombre: '', pistas: { alias: [], titular: [], cbu_cvu: [], cuit: [], banco: [] } };
+  const v = (k) => esc((c.pistas[k] || []).join('\n'));
+  $app.innerHTML = `
+    <div class="top"><a class="icon-btn" href="#/ajustes/cuentas" aria-label="Volver">${ICON.back}</a><h1>${c.id ? 'Editar cuenta' : 'Nueva cuenta'}</h1></div>
+    <form class="form" id="fc">
+      <div class="campo"><label for="nom">Nombre de la cuenta</label><input id="nom" required maxlength="80" value="${esc(c.nombre)}" placeholder="Ej: Cotton Work SRL"></div>
+      <div class="campo"><label for="ali">Alias</label><textarea id="ali" placeholder="uno por línea">${v('alias')}</textarea></div>
+      <div class="campo"><label for="cbu">CBU / CVU</label><textarea id="cbu" inputmode="numeric" placeholder="22 números, uno por línea">${v('cbu_cvu')}</textarea></div>
+      <div class="campo"><label for="cuit">CUIT</label><textarea id="cuit" inputmode="numeric" placeholder="11 números, uno por línea">${v('cuit')}</textarea></div>
+      <div class="campo"><label for="tit">Titular</label><textarea id="tit" placeholder="Nombre como figura en el banco">${v('titular')}</textarea><small>Si dos cuentas tienen el mismo titular, el titular solo no alcanza: cargá alias o CBU.</small></div>
+      <div class="campo"><label for="ban">Banco o billetera</label><textarea id="ban" placeholder="Opcional">${v('banco')}</textarea></div>
+      <button class="btn pri big" type="submit">Guardar</button>
+      ${c.id ? '<button class="btn peligro big" type="button" id="borrar">Borrar cuenta</button>' : ''}
+    </form>`;
+  const val = (x) => document.getElementById(x).value;
+  document.getElementById('fc').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await postJson('/api/cuentas/guardar', {
+        cuenta: { id: c.id, nombre: val('nom'), pistas: { alias: val('ali'), cbu_cvu: val('cbu'), cuit: val('cuit'), titular: val('tit'), banco: val('ban') } },
+      });
+      st.cuentas = [];
+      toast('Cuenta guardada');
+      location.hash = '#/ajustes/cuentas';
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+  document.getElementById('borrar')?.addEventListener('click', async () => {
+    if (!confirm(`¿Borrar "${c.nombre}"? Sus comprobantes pasan a Revisar.`)) return;
+    await postJson('/api/cuentas/borrar', { id: c.id });
+    st.cuentas = [];
+    toast('Cuenta borrada');
+    location.hash = '#/ajustes/cuentas';
+  });
+}
+
+function vistaClave() {
+  marcarTab('ajustes');
+  clearInterval(st.timer);
+  $app.innerHTML = `
+    <div class="top"><a class="icon-btn" href="#/ajustes" aria-label="Volver">${ICON.back}</a><h1>Cambiar contraseña</h1></div>
+    <form class="form" id="fk">
+      <div class="campo"><label for="ka">Contraseña actual</label><input id="ka" type="password" autocomplete="current-password" required></div>
+      <div class="campo"><label for="kn">Contraseña nueva</label><input id="kn" type="password" autocomplete="new-password" minlength="8" required><small>Mínimo 8 caracteres</small></div>
+      <button class="btn pri big" type="submit">Guardar</button>
+    </form>`;
+  document.getElementById('fk').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await postJson('/api/clave', { actual: document.getElementById('ka').value, nueva: document.getElementById('kn').value });
+      toast('Contraseña cambiada');
+      location.hash = '#/ajustes';
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+}
+
+// ---------- Compartir (a WhatsApp del proveedor, etc.) ----------
+async function compartir(i) {
+  try {
+    const blob = await (await fetch('/api/archivo?h=' + i.hash, { credentials: 'same-origin' })).blob();
+    const ext = i.mime === 'application/pdf' ? 'pdf' : (i.mime.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
+    const nombre = `comprobante_${(i.monto ?? 'sin-monto').toString().replace('.', ',')}_${i.hash.slice(0, 6)}.${ext}`;
+    const archivo = new File([blob], nombre, { type: i.mime });
+    if (navigator.canShare && navigator.canShare({ files: [archivo] })) {
+      await navigator.share({ files: [archivo] });
+      return;
+    }
+    // Sin "compartir" (ej: compu, o http sin candado): se descarga
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = nombre;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast('Descargado. Para compartir directo, abrí la app desde el celu.');
+  } catch (e) {
+    if (e.name !== 'AbortError') toast('No se pudo compartir: ' + e.message);
+  }
+}
+
+// ---------- Router ----------
+async function router() {
+  const h = location.hash.replace(/^#/, '') || '/';
+  try {
+    if (h === '/') await vistaResumen();
+    else if (h === '/cuentas') await vistaCuentas();
+    else if (h === '/todos') await vistaTodos();
+    else if (h === '/ajustes') await vistaAjustes();
+    else if (h === '/ajustes/whatsapp') await vistaWhatsApp();
+    else if (h === '/ajustes/cuentas') await vistaMisCuentas();
+    else if (h === '/ajustes/clave') vistaClave();
+    else if (h === '/ajustes/usuarios') await vistaUsuarios();
+    else if (h === '/ajustes/claves') await vistaClaves();
+    else if (h === '/ajustes/registro') await vistaRegistro();
+    else if (h.startsWith('/ajustes/cuenta/')) await vistaEditarCuenta(decodeURIComponent(h.slice(16)));
+    else if (h.startsWith('/c/')) await vistaLista(decodeURIComponent(h.slice(3)));
+    else if (h.startsWith('/v/')) await vistaDetalle(decodeURIComponent(h.slice(3)));
+    else location.hash = '#/';
+    window.scrollTo(0, 0);
+  } catch (e) {
+    if (e.login) await vistaLogin();
+    else $app.innerHTML = `<p class="empty">No se pudo cargar: ${esc(e.message)}<br><br><button class="btn" onclick="location.reload()">Reintentar</button></p>`;
+  }
+}
+window.addEventListener('hashchange', router);
+router();
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

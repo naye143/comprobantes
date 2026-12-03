@@ -1,0 +1,27 @@
+{
+  "name": "comprobantes-nayes",
+  "version": "1.0.0",
+  "description": "Lee comprobantes de pago que llegan al WhatsApp Business de Nayes, los clasifica por cuenta destino con Claude y los reenvía a temas de Telegram.",
+  "type": "module",
+  "main": "index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "temas": "node index.js --listar-temas",
+    "crear-temas": "node index.js --crear-temas",
+    "probar": "node index.js --probar",
+    "crear-usuario": "node index.js --crear-usuario"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
+    "@whiskeysockets/baileys": "^7.0.1",
+    "dotenv": "^16.4.5",
+    "pdf-lib": "^1.17.1",
+    "pino": "^9.5.0",
+    "qrcode": "^1.5.4",
+    "qrcode-terminal": "^0.12.0",
+    "sharp": "^0.33.5"
+  }
+}
