@@ -544,13 +544,12 @@ async function vistaClaves() {
     <p class="resumen-lista" style="padding-top:12px">Por seguridad, las claves guardadas nunca se muestran. Si pegás una nueva, reemplaza a la anterior.</p>
     <form class="form" id="fk">
       <div class="campo"><label for="ka">Clave de Claude ${est(k.anthropic)}</label><input id="ka" type="password" autocomplete="off" placeholder="sk-ant-..."><small>De console.anthropic.com → API Keys</small></div>
-      <div class="campo"><label for="kt">Token del bot de Telegram (opcional) ${est(k.telegram)}</label><input id="kt" type="password" autocomplete="off" placeholder="123456:ABC..."><small>De @BotFather</small></div>
       <button class="btn pri big" type="submit">Guardar</button>
     </form>`;
   document.getElementById('fk').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const body = { anthropic: document.getElementById('ka').value.trim(), telegram: document.getElementById('kt').value.trim() };
-    if (!body.anthropic && !body.telegram) return toast('Pegá al menos una clave');
+    const body = { anthropic: document.getElementById('ka').value.trim() };
+    if (!body.anthropic) return toast('Pegá la clave');
     try {
       await postJson('/api/admin/claves', body);
       toast('Claves guardadas');
@@ -614,7 +613,7 @@ async function vistaAjustes() {
       <a href="#/ajustes/cuentas"><span>Mis cuentas<small>Alias, CBU/CVU y CUIT donde te pagan</small></span><span class="estado ok">${yo.cuentas}</span></a>
       ${NUBE ? `<div class="aviso-nube"><b>${yo.compu ? '🟢 Compu prendida' : '⚪ Compu apagada'}</b><small>${yo.compu ? 'Los comprobantes nuevos entran solos.' : 'Lo que ya llegó lo ves igual. Los nuevos entran cuando la prendas.'}</small></div>` : '<a href="#/ajustes/celu"><span>App en el celu<small>Ver los comprobantes desde cualquier lado</small></span><span aria-hidden="true">›</span></a>'}
       ${yo.admin ? '<a href="#/ajustes/usuarios"><span>Usuarios<small>Crear o borrar usuarios</small></span><span aria-hidden="true">›</span></a>' : ''}
-      ${yo.admin ? '<a href="#/ajustes/claves"><span>Claves del servidor<small>Claude y Telegram</small></span><span aria-hidden="true">›</span></a>' : ''}
+      ${yo.admin ? '<a href="#/ajustes/claves"><span>Claves del servidor<small>Clave de Claude</small></span><span aria-hidden="true">›</span></a>' : ''}
       ${yo.admin ? '<a href="#/ajustes/actualizacion"><span>Actualizaciones<small>Se actualiza sola desde GitHub</small></span><span aria-hidden="true">›</span></a>' : ''}
       ${yo.admin ? '<a href="#/ajustes/registro"><span>Registro<small>Lo que hizo el programa (para revisar problemas)</small></span><span aria-hidden="true">›</span></a>' : ''}
       ${NUBE ? '' : '<a href="#/ajustes/clave"><span>Cambiar contraseña</span><span aria-hidden="true">›</span></a>'}

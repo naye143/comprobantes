@@ -1,15 +1,13 @@
 // =====================================================================
 //  Comprobantes Nayes
-//  WhatsApp Business  ->  Claude (lee el comprobante)  ->  App web (+ Telegram opcional)
+//  WhatsApp Business  ->  Claude (lee el comprobante)  ->  Nube (Firebase)  ->  App web / celu
 //
 //  Cada usuario tiene su "espacio": su WhatsApp, sus cuentas y sus comprobantes.
 //
 //  Modos:
 //    node index.js                        -> arranca todo (app + WhatsApp de cada usuario)
 //    node index.js --crear-usuario        -> crea un usuario (pide nombre y contraseña)
-//    node index.js --listar-temas         -> muestra chat_id y message_thread_id de Telegram
-//    node index.js --crear-temas [--espacio nayes]  -> crea un tema por cuenta en Telegram
-//    node index.js --probar foto.jpg [--espacio nayes] [--enviar]  -> analiza un archivo local
+//    node index.js --probar foto.jpg [--espacio nayes]  -> analiza un archivo local
 // =====================================================================
 
 import 'dotenv/config';
@@ -61,8 +59,6 @@ const CFG = {
   precioOutputMTok: num(env.PRECIO_OUTPUT_MTOK, 0.5),
   limiteDiarioUsd: num(env.LIMITE_DIARIO_USD, 1), // por usuario
 
-  tgToken: env.TELEGRAM_BOT_TOKEN,
-  enviarImagenComo: (env.ENVIAR_IMAGEN_COMO || 'foto').toLowerCase(), // foto | documento
 
   ignorarGrupos: bool(env.IGNORAR_GRUPOS, true),
   estrictoDudas: bool(env.ESTRICTO_DUDAS, false),
@@ -103,7 +99,6 @@ function leerClavesGuardadas() {
 {
   const k = leerClavesGuardadas();
   if (k.anthropic) CFG.anthropicKey = k.anthropic;
-  if (k.telegram) CFG.tgToken = k.telegram;
 }
 const logWA = pino({ level: env.LOG_WHATSAPP || 'info' }, salidaLog);
 
@@ -162,7 +157,7 @@ async function leerJson(p, def) {
 function normalizarCuentas(cfg) {
   cfg = cfg && typeof cfg === 'object' ? cfg : {};
   cfg.cuentas = Array.isArray(cfg.cuentas) ? cfg.cuentas : [];
-  cfg.desconocido = { id: 'desconocidos', nombre: 'Desconocido / Revisar', telegram_thread_id: null, ...(cfg.desconocido || {}) };
+  cfg.desconocido = { id: 'desconocidos', nombre: 'Desconocido / Revisar', ...(cfg.desconocido || {}) };
   cfg.desconocido.id = 'desconocidos';
   for (const c of cfg.cuentas) {
     c.pistas = c.pistas || {};
@@ -195,7 +190,6 @@ class Espacio {
     this.numeroPedido = null;
     this.estado = 'sin vincular';
     this.intento = 0;
-    this.avisoEnviado = false;
   }
   async cargar() {
     await asegurarDir(this.dir);
@@ -315,8 +309,6 @@ async function migrarDatosViejos() {
   if (cuentas) await escribirJson(path.join(destino, 'cuentas.json'), normalizarCuentas(cuentas));
   await escribirJson(path.join(destino, 'config.json'), {
     nombre: 'Nayes',
-    telegram_chat_id: env.TELEGRAM_CHAT_ID || null,
-    telegram_avisos_thread_id: env.TELEGRAM_AVISOS_THREAD_ID || null,
     whatsapp_numero: soloDigitos(env.WHATSAPP_NUMERO) || null,
   });
   log.info('✅ Datos pasados al espacio "nayes".');
@@ -554,21 +546,8 @@ async function prepararParaClaude(buffer, mime) {
 }
 
 // ---------------------------------------------------------------------
-// 7. Telegram (opcional, por usuario)
+// 7. Resumen en texto (para la prueba por consola)
 // ---------------------------------------------------------------------
-async function tg(metodo, cuerpo) {
-  if (!CFG.tgToken) throw new Error('Falta TELEGRAM_BOT_TOKEN');
-  const esForm = cuerpo instanceof FormData;
-  const res = await fetch(`https://api.telegram.org/bot${CFG.tgToken}/${metodo}`, {
-    method: 'POST',
-    headers: esForm ? undefined : { 'Content-Type': 'application/json' },
-    body: esForm ? cuerpo : JSON.stringify(cuerpo || {}),
-  });
-  const j = await res.json().catch(() => ({}));
-  if (!j.ok) throw new Error(`Telegram ${metodo}: ${j.description || res.status}`);
-  return j.result;
-}
-
 function armarResumen({ datos, decision, remitente, duplicado, uso }) {
   const d = datos || {};
   const o = d.origen_detectado || {};
@@ -593,40 +572,6 @@ function armarResumen({ datos, decision, remitente, duplicado, uso }) {
   return txt;
 }
 
-async function enviarATelegram({ esp, cuenta, buffer, nombreArchivo, mime, caption }) {
-  const chatId = cuenta.telegram_chat_id || esp.cfg.telegram_chat_id;
-  if (!CFG.tgToken || !chatId) return null; // este usuario no usa Telegram
-  const threadId = cuenta.telegram_thread_id || null;
-  const base = () => {
-    const f = new FormData();
-    f.append('chat_id', String(chatId));
-    if (threadId) f.append('message_thread_id', String(threadId));
-    f.append('caption', caption);
-    f.append('parse_mode', 'HTML');
-    return f;
-  };
-  const blob = new Blob([buffer], { type: mime });
-  if (mime.startsWith('image/') && CFG.enviarImagenComo === 'foto' && buffer.length < 10 * 1024 * 1024) {
-    try {
-      const f = base();
-      f.append('photo', blob, nombreArchivo);
-      return await tg('sendPhoto', f);
-    } catch (e) {
-      log.warn('sendPhoto falló, lo mando como documento: ' + e.message);
-    }
-  }
-  const f = base();
-  f.append('document', blob, nombreArchivo);
-  return tg('sendDocument', f);
-}
-
-async function avisarTelegram(esp, texto) {
-  if (!CFG.tgToken || !esp.cfg.telegram_chat_id) return;
-  const cuerpo = { chat_id: esp.cfg.telegram_chat_id, text: texto, parse_mode: 'HTML' };
-  if (esp.cfg.telegram_avisos_thread_id) cuerpo.message_thread_id = Number(esp.cfg.telegram_avisos_thread_id);
-  await tg('sendMessage', cuerpo).catch((e) => log.warn('No pude avisar por Telegram: ' + e.message));
-}
-
 // ---------------------------------------------------------------------
 // 8. Guardado (carpeta por cuenta; los dudosos en "desconocidos/")
 // ---------------------------------------------------------------------
@@ -645,7 +590,7 @@ async function guardarLocal({ esp, cuenta, buffer, ext, datos, hash }) {
 // ---------------------------------------------------------------------
 // 9. Proceso completo de UN archivo
 // ---------------------------------------------------------------------
-async function procesarArchivo({ esp, buffer, mime, nombreOriginal, remitente, enviar = true }) {
+async function procesarArchivo({ esp, buffer, mime, nombreOriginal, remitente }) {
   const cuentasCfg = esp.cuentasCfg;
   const hash = sha256(buffer);
   const ext = mime === 'application/pdf' ? 'pdf' : mime.split('/')[1].replace('jpeg', 'jpg');
@@ -686,14 +631,6 @@ async function procesarArchivo({ esp, buffer, mime, nombreOriginal, remitente, e
 
   const caption = armarResumen({ datos, decision, remitente, duplicado, uso });
   const rutaLocal = await guardarLocal({ esp, cuenta: decision.cuenta, buffer, ext, datos, hash });
-
-  if (enviar) {
-    try {
-      await enviarATelegram({ esp, cuenta: decision.cuenta, buffer, nombreArchivo, mime, caption });
-    } catch (e) {
-      log.error(`[${esp.id}] No se pudo mandar a Telegram (queda igual en la app): ${e.message}`);
-    }
-  }
 
   esp.procesados.hashes[hash] = { fecha: new Date().toISOString(), destino: decision.cuenta.id };
   if (op && !esp.procesados.operaciones[op]) esp.procesados.operaciones[op] = new Date().toISOString();
@@ -915,10 +852,6 @@ async function iniciarWhatsApp(esp) {
     if (connection === 'open') {
       Object.assign(esp, { qr: null, codigo: null, numeroPedido: null, estado: 'conectado', intento: 0, error: null });
       log.info(`[${esp.id}] ✅ WhatsApp conectado`);
-      if (esp.avisoEnviado) {
-        esp.avisoEnviado = false;
-        await avisarTelegram(esp, '✅ WhatsApp vinculado de nuevo. Sigo leyendo comprobantes.');
-      }
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
@@ -945,10 +878,6 @@ async function iniciarWhatsApp(esp) {
         esp.codigo = null;
         await fsp.rename(esp.authDir, esp.authDir + '_cerrada_' + Date.now()).catch(() => {});
         log.error(`[${esp.id}] La sesión de WhatsApp se cerró desde el celular.`);
-        if (!esp.avisoEnviado) {
-          esp.avisoEnviado = true;
-          await avisarTelegram(esp, '⚠️ <b>WhatsApp se desvinculó.</b> Mientras tanto no se leen comprobantes.\nVinculalo de nuevo desde la app: <b>Ajustes → WhatsApp</b>.');
-        }
       } else if (esp.vinculado()) {
         const espera = Math.min(60_000, 2000 * 2 ** esp.intento++);
         esp.estado = 'reconectando';
@@ -1373,7 +1302,7 @@ function iniciarServidor() {
         if (p.startsWith('/api/admin/')) {
           if (!yo.admin) return enviarJson(res, 403, { error: 'Solo el administrador' });
           if (p === '/api/admin/claves' && req.method === 'GET') {
-            return enviarJson(res, 200, { anthropic: Boolean(CFG.anthropicKey), telegram: Boolean(CFG.tgToken) });
+            return enviarJson(res, 200, { anthropic: Boolean(CFG.anthropicKey) });
           }
           if (p === '/api/admin/claves' && req.method === 'POST') {
             const b = await leerCuerpo(req);
@@ -1385,16 +1314,10 @@ function iniciarServidor() {
               CFG.anthropicKey = v;
               anthropic = new Anthropic({ apiKey: v, maxRetries: 4 });
             }
-            if (b.telegram) {
-              const v = String(b.telegram).trim();
-              if (!/^\d{6,}:[A-Za-z0-9_-]{30,}$/.test(v)) return enviarJson(res, 400, { error: 'El token de Telegram no tiene el formato correcto' });
-              k.telegram = v;
-              CFG.tgToken = v;
-            }
             await escribirJson(CLAVES_PATH, k);
             await fsp.chmod(CLAVES_PATH, 0o600).catch(() => {});
             log.info('Claves actualizadas desde la app');
-            return enviarJson(res, 200, { ok: true, anthropic: Boolean(CFG.anthropicKey), telegram: Boolean(CFG.tgToken) });
+            return enviarJson(res, 200, { ok: true, anthropic: Boolean(CFG.anthropicKey) });
           }
           if (p === '/api/admin/actualizacion' && req.method === 'GET') {
             return enviarJson(res, 200, { automatica: CFG.autoActualizar, ...estadoActualizacion });
@@ -1793,38 +1716,6 @@ async function crearUsuario() {
   }
 }
 
-async function listarTemas() {
-  console.log('\nEscuchando Telegram 60 s. Escribí "/id" dentro de CADA tema del grupo...\n');
-  await tg('deleteWebhook', {}).catch(() => {});
-  let offset = 0;
-  const fin = Date.now() + 60_000;
-  const vistos = new Set();
-  while (Date.now() < fin) {
-    const ups = await tg('getUpdates', { offset, timeout: 20, allowed_updates: ['message'] });
-    for (const u of ups) {
-      offset = u.update_id + 1;
-      const m = u.message;
-      if (!m) continue;
-      const nombreTema = m.forum_topic_created?.name || m.reply_to_message?.forum_topic_created?.name || '(General o sin nombre)';
-      const clave = `${m.chat.id}:${m.message_thread_id || ''}`;
-      if (vistos.has(clave)) continue;
-      vistos.add(clave);
-      console.log(`Grupo: "${m.chat.title}"  chat_id=${m.chat.id}  | Tema: ${nombreTema}  message_thread_id=${m.is_topic_message ? m.message_thread_id : '(General)'}`);
-    }
-  }
-}
-
-async function crearTemas(esp) {
-  if (!esp.cfg.telegram_chat_id) throw new Error(`El espacio "${esp.id}" no tiene telegram_chat_id en su config.json`);
-  for (const c of [...esp.cuentasCfg.cuentas, esp.cuentasCfg.desconocido]) {
-    if (c.telegram_thread_id) continue;
-    const t = await tg('createForumTopic', { chat_id: esp.cfg.telegram_chat_id, name: c.nombre.slice(0, 128) });
-    c.telegram_thread_id = t.message_thread_id;
-    console.log(`Creado tema "${c.nombre}" -> ${t.message_thread_id}`);
-  }
-  await esp.guardarCuentas();
-}
-
 // ---------------------------------------------------------------------
 // 14. Arranque
 // ---------------------------------------------------------------------
@@ -1877,14 +1768,40 @@ const accionesNube = {
   },
 };
 
+// Telegram ya no se usa: borra los archivos y datos que quedaban de eso (una sola vez, sin tocar nada más)
+async function limpiarTelegram() {
+  for (const f of ['2-VER-IDS-TELEGRAM.bat', '3-CREAR-TEMAS-TELEGRAM.bat', '4-CREAR-USUARIO.bat']) await fsp.rm(path.join(APP_ROOT, f), { force: true }).catch(() => {});
+  const k = leerClavesGuardadas();
+  if (k.telegram) {
+    delete k.telegram;
+    await escribirJson(CLAVES_PATH, k);
+  }
+  const envPath = path.join(APP_ROOT, '.env');
+  const env0 = await fsp.readFile(envPath, 'utf8').catch(() => null);
+  if (env0 && /^\s*TELEGRAM_/m.test(env0)) await fsp.writeFile(envPath, env0.split(/\r?\n/).filter((l) => !/^\s*TELEGRAM_/.test(l)).join('\n'));
+  for (const id of await fsp.readdir(CFG.espaciosDir).catch(() => [])) {
+    const cp = path.join(CFG.espaciosDir, id, 'config.json');
+    const cfg = await leerJson(cp, null);
+    if (cfg && Object.keys(cfg).some((x) => x.startsWith('telegram_'))) {
+      for (const x of Object.keys(cfg)) if (x.startsWith('telegram_')) delete cfg[x];
+      await escribirJson(cp, cfg);
+    }
+    const cc = path.join(CFG.espaciosDir, id, 'cuentas.json');
+    const ct = await leerJson(cc, null);
+    if (ct && JSON.stringify(ct).includes('telegram_')) {
+      for (const c of [...(ct.cuentas || []), ct.desconocido || {}]) for (const x of Object.keys(c)) if (x.startsWith('telegram_')) delete c[x];
+      await escribirJson(cc, ct);
+    }
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   await asegurarDir(CFG.espaciosDir);
   await migrarDatosViejos();
+  await limpiarTelegram().catch((e) => log.warn('Limpieza de Telegram: ' + e.message));
 
   if (args.includes('--crear-usuario')) return crearUsuario();
-  if (args.includes('--listar-temas')) return listarTemas();
-  if (args.includes('--crear-temas')) return crearTemas(await obtenerEspacio(argValor(args, '--espacio') || 'nayes'));
 
   const rutaProbar = argValor(args, '--probar');
   if (rutaProbar) {
@@ -1894,7 +1811,7 @@ async function main() {
     const mime = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[e];
     if (!mime) throw new Error('Formato no soportado: ' + e);
     delete esp.procesados.hashes[sha256(buffer)];
-    const r = await procesarArchivo({ esp, buffer, mime, nombreOriginal: path.basename(rutaProbar), remitente: 'prueba local', enviar: args.includes('--enviar') });
+    const r = await procesarArchivo({ esp, buffer, mime, nombreOriginal: path.basename(rutaProbar), remitente: 'prueba local' });
     console.log(JSON.stringify(r?.datos, null, 2));
     console.log('\nDestino:', r?.decision?.cuenta?.nombre, '\n\n' + (r?.caption || '').replace(/<[^>]+>/g, ''));
     return;
