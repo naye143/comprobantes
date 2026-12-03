@@ -19,6 +19,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import readline from 'node:readline';
+import os from 'node:os';
+import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import pino from 'pino';
 import QRCode from 'qrcode';
@@ -70,6 +72,8 @@ const CFG = {
   maxPaginasPdf: num(env.MAX_PAGINAS_PDF, 2),
 
   qrSegundos: num(env.QR_SEGUNDOS, 120), // cuánto dura cada QR en pantalla
+  autoActualizar: bool(env.AUTO_ACTUALIZAR, true), // baja solo las mejoras desde GitHub
+  repoGitHub: env.REPO_GITHUB || 'naye143/comprobantes',
   horasPendientes: num(env.HORAS_PENDIENTES, 24), // al prender, lee los comprobantes de las últimas N horas
   puerto: num(env.PORT, 3456),
   host: env.HOST || undefined, // sin HOST: escucha en todas las interfaces (IPv4 e IPv6)
@@ -1234,6 +1238,17 @@ function iniciarServidor() {
             log.info('Claves actualizadas desde la app');
             return enviarJson(res, 200, { ok: true, anthropic: Boolean(CFG.anthropicKey), telegram: Boolean(CFG.tgToken) });
           }
+          if (p === '/api/admin/actualizacion' && req.method === 'GET') {
+            return enviarJson(res, 200, { automatica: CFG.autoActualizar, ...estadoActualizacion });
+          }
+          if (p === '/api/admin/actualizacion' && req.method === 'POST') {
+            try {
+              const r = await buscarActualizacion();
+              return enviarJson(res, 200, r.hayNueva ? { ok: true, mensaje: 'Había una versión nueva: se instaló y se reinicia en unos segundos.' } : { ok: true, mensaje: 'Ya tenés la última versión.' });
+            } catch (e) {
+              return enviarJson(res, 500, { error: 'No se pudo actualizar: ' + e.message });
+            }
+          }
           if (p === '/api/admin/registro') {
             const txt = await fsp.readFile(path.join(DATA_DIR, 'programa.log'), 'utf8').catch(() => '');
             const lineas = txt.trim().split('\n').slice(-400).map((l) => {
@@ -1473,6 +1488,93 @@ function iniciarServidor() {
 }
 
 // ---------------------------------------------------------------------
+// 12b. Actualización automática desde GitHub
+//      Baja el código nuevo, reemplaza solo los archivos del programa
+//      (nunca toca data/, .env ni cuentas.json) y se reinicia solo.
+// ---------------------------------------------------------------------
+const APP_ROOT = path.dirname(fileURLToPath(import.meta.url));
+const VERSION_PATH = path.join(DATA_DIR, 'version.txt');
+let estadoActualizacion = { version: null, ultimaRevision: null, mensaje: '' };
+
+const ejecutar = (cmd, args, opts = {}) =>
+  new Promise((ok, mal) => execFile(cmd, args, { windowsHide: true, ...opts }, (e, so, se) => (e ? mal(new Error(se || e.message)) : ok(so))));
+
+async function buscarActualizacion({ forzar = false } = {}) {
+  estadoActualizacion.ultimaRevision = new Date().toISOString();
+  const actual = (await fsp.readFile(VERSION_PATH, 'utf8').catch(() => '')).trim();
+  estadoActualizacion.version = actual ? actual.slice(0, 7) : null;
+  const r = await fetch(`https://api.github.com/repos/${CFG.repoGitHub}/commits/main`, { headers: { 'User-Agent': 'comprobantes' } });
+  if (!r.ok) throw new Error('GitHub respondió ' + r.status);
+  const ultima = (await r.json()).sha;
+  if (!ultima) throw new Error('No pude leer la versión de GitHub');
+  if (!actual) {
+    // Primera vez: anoto la versión sin reinstalar (ya tiene el código actual)
+    await fsp.writeFile(VERSION_PATH, ultima);
+    estadoActualizacion.version = ultima.slice(0, 7);
+    if (!forzar) return { hayNueva: false };
+  }
+  if (actual === ultima && !forzar) {
+    estadoActualizacion.mensaje = 'Al día';
+    return { hayNueva: false };
+  }
+  log.info(`Actualización encontrada (${ultima.slice(0, 7)}). Descargando…`);
+  const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'comprobantes-'));
+  const tgz = path.join(tmp, 'codigo.tar.gz');
+  const d = await fetch(`https://codeload.github.com/${CFG.repoGitHub}/tar.gz/${ultima}`);
+  if (!d.ok) throw new Error('No pude descargar la actualización');
+  await fsp.writeFile(tgz, Buffer.from(await d.arrayBuffer()));
+  await ejecutar('tar', ['-xzf', tgz, '-C', tmp]);
+  const carpeta = (await fsp.readdir(tmp, { withFileTypes: true })).find((x) => x.isDirectory())?.name;
+  if (!carpeta) throw new Error('El paquete descargado está vacío');
+  const origen = path.join(tmp, carpeta);
+  const nunca = new Set(['data', '.env', 'cuentas.json', 'node_modules', '.git']);
+  const pkgViejo = await fsp.readFile(path.join(APP_ROOT, 'package.json'), 'utf8').catch(() => '');
+  const copiar = async (de, a) => {
+    for (const e of await fsp.readdir(de, { withFileTypes: true })) {
+      if (nunca.has(e.name)) continue;
+      const o = path.join(de, e.name);
+      const dst = path.join(a, e.name);
+      if (e.isDirectory()) {
+        await fsp.mkdir(dst, { recursive: true });
+        await copiar(o, dst);
+      } else await fsp.copyFile(o, dst);
+    }
+  };
+  await copiar(origen, APP_ROOT);
+  const pkgNuevo = await fsp.readFile(path.join(APP_ROOT, 'package.json'), 'utf8');
+  if (pkgNuevo !== pkgViejo) {
+    log.info('Instalando piezas nuevas (npm install)…');
+    await ejecutar(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: APP_ROOT, shell: process.platform === 'win32' });
+  }
+  await fsp.writeFile(VERSION_PATH, ultima);
+  await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
+  log.info(`✅ Actualizado a ${ultima.slice(0, 7)}. Reiniciando…`);
+  reiniciarPrograma();
+  return { hayNueva: true };
+}
+
+function reiniciarPrograma() {
+  setTimeout(() => {
+    if (process.platform === 'win32') {
+      // En Windows nadie lo vuelve a abrir: dejo programado el arranque y cierro este
+      spawn('cmd', ['/c', 'timeout /t 4 /nobreak >nul & node index.js'], { cwd: APP_ROOT, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    }
+    process.exit(0); // en el servidor (systemd) se reinicia solo
+  }, 1500);
+}
+
+function iniciarActualizador() {
+  if (!CFG.autoActualizar) return;
+  const revisar = () =>
+    buscarActualizacion().catch((e) => {
+      estadoActualizacion.mensaje = 'No se pudo revisar: ' + e.message;
+      log.warn('Actualización: ' + e.message);
+    });
+  setTimeout(revisar, 60_000); // al minuto de arrancar
+  setInterval(revisar, 30 * 60_000); // y cada 30 minutos
+}
+
+// ---------------------------------------------------------------------
 // 13. Herramientas de consola
 // ---------------------------------------------------------------------
 function preguntar(rl, texto, oculto = false) {
@@ -1604,6 +1706,7 @@ async function main() {
     throw e;
   }
   await fsp.writeFile(path.join(DATA_DIR, 'programa.pid'), String(process.pid)).catch(() => {});
+  iniciarActualizador();
 
   // Carga todos los espacios y conecta los WhatsApp que ya estaban vinculados
   const ids = (await fsp.readdir(CFG.espaciosDir, { withFileTypes: true })).filter((d) => d.isDirectory() && ID_OK.test(d.name)).map((d) => d.name);

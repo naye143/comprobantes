@@ -418,6 +418,34 @@ async function vistaClaves() {
   });
 }
 
+async function vistaActualizacion() {
+  marcarTab('ajustes');
+  clearInterval(st.timer);
+  const a = await api('/api/admin/actualizacion');
+  $app.innerHTML = `
+    <div class="top"><a class="icon-btn" href="#/ajustes" aria-label="Volver">${ICON.back}</a><h1>Actualizaciones</h1></div>
+    <div class="qr-box">
+      <span>Versión instalada: <b>${esc(a.version || 'sin datos todavía')}</b></span>
+      <span style="font-size:14px;color:var(--tx2)">${a.automatica ? 'Se fija sola cada 30 minutos si hay mejoras y se instalan solas.' : 'La actualización automática está apagada.'}</span>
+      ${a.mensaje ? `<span style="font-size:13px;color:var(--tx2)">${esc(a.mensaje)}</span>` : ''}
+      <button class="btn pri big" id="upd" style="width:100%">Buscar ahora</button>
+      <span id="updres" style="font-size:14px"></span>
+    </div>`;
+  document.getElementById('upd').addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    document.getElementById('updres').textContent = 'Buscando…';
+    try {
+      const r = await postJson('/api/admin/actualizacion');
+      document.getElementById('updres').textContent = r.mensaje;
+      if (/reinicia/.test(r.mensaje)) setTimeout(() => location.reload(), 9000);
+    } catch (err) {
+      document.getElementById('updres').textContent = err.message;
+    } finally {
+      e.target.disabled = false;
+    }
+  });
+}
+
 async function vistaRegistro() {
   marcarTab('ajustes');
   clearInterval(st.timer);
@@ -443,6 +471,7 @@ async function vistaAjustes() {
       <a href="#/ajustes/cuentas"><span>Mis cuentas<small>Alias, CBU/CVU y CUIT donde te pagan</small></span><span class="estado ok">${yo.cuentas}</span></a>
       ${yo.admin ? '<a href="#/ajustes/usuarios"><span>Usuarios<small>Crear o borrar usuarios</small></span><span aria-hidden="true">›</span></a>' : ''}
       ${yo.admin ? '<a href="#/ajustes/claves"><span>Claves del servidor<small>Claude y Telegram</small></span><span aria-hidden="true">›</span></a>' : ''}
+      ${yo.admin ? '<a href="#/ajustes/actualizacion"><span>Actualizaciones<small>Se actualiza sola desde GitHub</small></span><span aria-hidden="true">›</span></a>' : ''}
       ${yo.admin ? '<a href="#/ajustes/registro"><span>Registro<small>Lo que hizo el programa (para revisar problemas)</small></span><span aria-hidden="true">›</span></a>' : ''}
       <a href="#/ajustes/clave"><span>Cambiar contraseña</span><span aria-hidden="true">›</span></a>
       <button class="item" id="salir"><span>Cerrar sesión</span><span aria-hidden="true">›</span></button>
@@ -662,6 +691,7 @@ async function router() {
     else if (h === '/ajustes/usuarios') await vistaUsuarios();
     else if (h === '/ajustes/claves') await vistaClaves();
     else if (h === '/ajustes/registro') await vistaRegistro();
+    else if (h === '/ajustes/actualizacion') await vistaActualizacion();
     else if (h.startsWith('/ajustes/cuenta/')) await vistaEditarCuenta(decodeURIComponent(h.slice(16)));
     else if (h.startsWith('/c/')) await vistaLista(decodeURIComponent(h.slice(3)));
     else if (h.startsWith('/v/')) await vistaDetalle(decodeURIComponent(h.slice(3)));
