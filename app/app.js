@@ -547,7 +547,7 @@ async function vistaWhatsApp(silencioso) {
         const r = await postJson('/api/releer', { horas: Number(b.dataset.releer) });
         $r.textContent = r.encontrados
           ? `Encontré ${r.encontrados} archivo(s): ${r.nuevos} nuevo(s), ${r.repetidos} ya estaban${r.errores ? `, ${r.errores} no se pudieron descargar` : ''}.`
-          : 'No llegó ninguna foto ni PDF en ese tiempo.';
+          : 'No hay fotos ni PDF guardados en ese tiempo. Solo puedo releer los que el programa recibió estando prendido.';
         if (r.nuevos) toast(`¡${r.nuevos} comprobante(s) nuevo(s)!`);
       } catch (err) {
         $r.textContent = err.message;

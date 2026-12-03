@@ -912,36 +912,53 @@ async function iniciarWhatsApp(esp) {
     }
   });
 
+  // Mensajes nuevos, y los que llegaron con el programa apagado ("append")
   sock.ev.on('messages.upsert', ({ messages, type }) => {
-    for (const msg of messages) {
-      // Los que llegaron con la compu apagada vienen como "append": se leen si son de las últimas horas
-      const ts = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp ?? 0) * 1000;
-      const reciente = ts && Date.now() - ts < CFG.horasPendientes * 3600 * 1000;
-      if (type !== 'notify' && !reciente) continue;
-      const jid = msg.key?.remoteJid || '';
-      if (msg.key?.fromMe) continue;
-      if (jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) continue;
-      if (CFG.ignorarGrupos && jid.endsWith('@g.us')) continue;
-
-      const contenido = desenvolver(msg.message);
-      const media = detectarMedia(contenido);
-      if (!media) continue;
-      if (!MIMES_OK.has(media.mime)) {
-        log.info(`[${esp.id}] Archivo ignorado: tipo ${media.mime}`);
-        continue;
-      }
-      if (media.bytes && (media.bytes < CFG.minBytes || media.bytes > CFG.maxMb * 1024 * 1024)) continue;
-
-      const numero = (msg.key.senderPn || msg.key.remoteJidAlt || msg.key.participant || jid).split('@')[0].split(':')[0];
-      const remitente = `${msg.pushName || 'Sin nombre'} (+${numero})`;
-
-      const guardado = { id: msg.key?.id, ts: ts || Date.now(), remitente, mime: media.mime, nombre: media.nombre, msg: { key: msg.key, message: contenido, messageTimestamp: msg.messageTimestamp } };
-      guardarMensaje(esp, guardado);
-      log.info(`[${esp.id}] 📥 ${media.mime} de ${remitente}${type !== 'notify' ? ' (llegó con el programa apagado)' : ''}`);
-      encolar(() => leerMensajeGuardado(esp, guardado).catch((e) => log.error(`[${esp.id}] No se pudo leer el archivo: ${e.message}`)));
-    }
+    for (const msg of messages) manejarMensaje(esp, msg, type === 'notify' ? 'nuevo' : 'apagado');
+  });
+  // Al reconectar, WhatsApp a veces manda lo que llegó mientras estaba apagado como "historial"
+  sock.ev.on('messaging-history.set', ({ messages }) => {
+    for (const msg of messages || []) manejarMensaje(esp, msg, 'historial');
   });
   return sock;
+}
+
+const mensajesVistos = new Map(); // espacio -> Set de ids ya encolados (evita leer dos veces el mismo)
+function manejarMensaje(esp, msg, origen) {
+  try {
+    const ts = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp ?? 0) * 1000;
+    const reciente = ts && Date.now() - ts < CFG.horasPendientes * 3600 * 1000;
+    if (origen !== 'nuevo' && !reciente) return;
+    const jid = msg.key?.remoteJid || '';
+    if (msg.key?.fromMe) return;
+    if (jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return;
+    if (CFG.ignorarGrupos && jid.endsWith('@g.us')) return;
+
+    const contenido = desenvolver(msg.message);
+    const media = detectarMedia(contenido);
+    if (!media) return;
+    if (!MIMES_OK.has(media.mime)) {
+      log.info(`[${esp.id}] Archivo ignorado: tipo ${media.mime}`);
+      return;
+    }
+    if (media.bytes && (media.bytes < CFG.minBytes || media.bytes > CFG.maxMb * 1024 * 1024)) return;
+
+    let vistos = mensajesVistos.get(esp.id);
+    if (!vistos) mensajesVistos.set(esp.id, (vistos = new Set()));
+    const id = msg.key?.id;
+    if (id && vistos.has(id)) return;
+    if (id) vistos.add(id);
+
+    const numero = (msg.key.senderPn || msg.key.remoteJidAlt || msg.key.participant || jid).split('@')[0].split(':')[0];
+    const remitente = `${msg.pushName || 'Sin nombre'} (+${numero})`;
+
+    const guardado = { id, ts: ts || Date.now(), remitente, mime: media.mime, nombre: media.nombre, msg: { key: msg.key, message: contenido, messageTimestamp: msg.messageTimestamp } };
+    guardarMensaje(esp, guardado);
+    log.info(`[${esp.id}] 📥 ${media.mime} de ${remitente}${origen !== 'nuevo' ? ` (llegó con el programa apagado, vía ${origen})` : ''}`);
+    encolar(() => leerMensajeGuardado(esp, guardado).catch((e) => log.error(`[${esp.id}] No se pudo leer el archivo: ${e.message}`)));
+  } catch (e) {
+    log.warn(`[${esp.id}] Mensaje no procesado: ${e.message}`);
+  }
 }
 
 async function desvincularWhatsApp(esp) {
