@@ -307,11 +307,17 @@ async function sincronizar(esp, { log, acciones }) {
   // 5) Pedidos de la app web
   const pedidos = await listar(esp, 'pedidos');
   for (const p of pedidos) {
+    if (!p.hecho && p.enCurso) {
+      // quedó a medias porque el programa se reinició: no se repite solo
+      await guardarDoc(esp, `pedidos/${p.id}`, { ...p, id: undefined, hecho: true, resultado: { ok: false, error: 'Se interrumpió. Probá de nuevo.' } });
+      continue;
+    }
     if (p.hecho) {
       if (Date.now() - (p.creado || 0) > 10 * 60 * 1000) await borrarDoc(esp, `pedidos/${p.id}`).catch(() => {});
       continue;
     }
     let resultado;
+    await guardarDoc(esp, `pedidos/${p.id}`, { ...p, id: undefined, enCurso: Date.now() });
     try {
       resultado = { ok: true, ...((await acciones.pedido(esp, p)) || {}) };
     } catch (e) {

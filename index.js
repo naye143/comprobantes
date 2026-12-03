@@ -736,12 +736,16 @@ async function releer(esp, horas) {
   esp.releerTareas = [];
   try {
     if (!esp.chats) esp.chats = await leerJson(path.join(esp.dir, 'chats.json'), {});
-    for (let vuelta = 0; vuelta < 4 && esp.sock; vuelta++) {
-      const pedir = Object.entries(esp.chats).filter(([jid, c]) => {
-        if (jid.endsWith('@g.us') && CFG.ignorarGrupos) return false;
-        if (!c.nuevo || c.nuevo.ts < desde) return false; // sin movimiento en ese tiempo
-        return vuelta === 0 || (c.viejo && c.viejo.ts > desde && c.viejo.ts !== c.pedidoDesde); // falta más para atrás
-      });
+    // Con cuidado: pocos chats y despacio, para no saturar el celu (máx. 40 chats, 2 vueltas)
+    for (let vuelta = 0; vuelta < 2 && esp.sock; vuelta++) {
+      const pedir = Object.entries(esp.chats)
+        .filter(([jid, c]) => {
+          if (jid.endsWith('@g.us') && CFG.ignorarGrupos) return false;
+          if (!c.nuevo || c.nuevo.ts < desde) return false; // sin movimiento en ese tiempo
+          return vuelta === 0 || (c.viejo && c.viejo.ts > desde && c.viejo.ts !== c.pedidoDesde); // falta más para atrás
+        })
+        .sort((a, b) => b[1].nuevo.ts - a[1].nuevo.ts)
+        .slice(0, 40);
       if (!pedir.length) break;
       for (const [, c] of pedir) {
         const ancla = vuelta === 0 ? c.nuevo : c.viejo;
@@ -751,7 +755,7 @@ async function releer(esp, horas) {
         } catch (e) {
           log.warn(`[${esp.id}] No se pudo pedir historial: ${e.message}`);
         }
-        await new Promise((r) => setTimeout(r, 400));
+        await new Promise((r) => setTimeout(r, 1200));
       }
       if (vuelta === 0) res.chats = pedir.length;
       await new Promise((r) => setTimeout(r, 12000)); // el celu tarda en mandar el historial
