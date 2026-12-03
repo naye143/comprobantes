@@ -1389,11 +1389,15 @@ function iniciarServidor() {
       if (!res.headersSent) res.writeHead(500).end('Error');
     }
   });
-  srv.on('error', (e) => {
-    if (e.code === 'EADDRINUSE') log.error(`⚠️ El puerto ${CFG.puerto} está ocupado por otro programa. Cambiá PORT en el .env.`);
-    else log.error('Servidor web: ' + e.message);
+  return new Promise((resolve, reject) => {
+    srv.once('error', reject);
+    srv.listen(CFG.puerto, CFG.host, () => {
+      srv.off('error', reject);
+      srv.on('error', (e) => log.error('Servidor web: ' + e.message));
+      log.info(`📱 App de comprobantes: http://localhost:${CFG.puerto}`);
+      resolve(srv);
+    });
   });
-  srv.listen(CFG.puerto, CFG.host, () => log.info(`📱 App de comprobantes: http://localhost:${CFG.puerto}`));
 }
 
 // ---------------------------------------------------------------------
@@ -1517,6 +1521,18 @@ async function main() {
   if (!CFG.anthropicKey) log.warn('⚠️ Falta la clave de Claude: cargala en la app (Ajustes → Claves) o en el .env');
   await cargarSesiones();
 
+  // Primero la app: si el puerto está ocupado es porque el programa ya está abierto → no abrir otro
+  try {
+    await iniciarServidor();
+  } catch (e) {
+    if (e.code === 'EADDRINUSE') {
+      log.error(`El programa ya está abierto (el puerto ${CFG.puerto} está en uso). No se abre otro para no duplicar WhatsApp.`);
+      process.exit(0);
+    }
+    throw e;
+  }
+  await fsp.writeFile(path.join(DATA_DIR, 'programa.pid'), String(process.pid)).catch(() => {});
+
   // Carga todos los espacios y conecta los WhatsApp que ya estaban vinculados
   const ids = (await fsp.readdir(CFG.espaciosDir, { withFileTypes: true })).filter((d) => d.isDirectory() && ID_OK.test(d.name)).map((d) => d.name);
   for (const id of ids) {
@@ -1526,7 +1542,6 @@ async function main() {
   }
   const us = await leerUsuarios();
   if (!us.length) log.warn(`⚠️ Todavía no hay usuarios: abrí http://localhost:${CFG.puerto} en esta compu para crear el primero.`);
-  iniciarServidor();
 }
 
 process.on('unhandledRejection', (e) => log.error('Promesa rechazada: ' + (e?.stack || e)));
