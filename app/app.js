@@ -305,7 +305,12 @@ async function vistaLogin() {
     <p style="margin:0;color:var(--tx2)">Entrá con tu usuario para ver tus comprobantes.</p>
     <div class="campo"><label for="usr">Usuario</label><input id="usr" autocomplete="username" autocapitalize="none" required></div>
     <div class="campo"><label for="clave">Contraseña</label><input id="clave" type="password" autocomplete="current-password" required></div>
-    <button class="btn pri big" type="submit">Entrar</button></form>`;
+    <button class="btn pri big" type="submit">Entrar</button>
+    ${setup.local ? '<a href="#" id="olvide" style="text-align:center;color:var(--acc);font-weight:600">¿Te olvidaste la contraseña?</a>' : ''}</form>`;
+  document.getElementById('olvide')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    vistaOlvide(document.getElementById('usr').value);
+  });
   $app.querySelector('form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const r = await fetch('api/login', {
@@ -339,6 +344,34 @@ function vistaLoginNube() {
       toast(err.message);
       b.disabled = false;
       b.textContent = 'Entrar';
+    }
+  });
+}
+
+function vistaOlvide(usuario) {
+  $app.innerHTML = `<form class="login" id="fo"><h1 class="num" style="color:var(--acc);font-size:28px">Nueva contraseña</h1>
+    <p style="margin:0;color:var(--tx2)">Como estás en la compu donde está el programa, podés poner una contraseña nueva. Sirve también para el celu.</p>
+    <div class="campo"><label for="ou">Usuario</label><input id="ou" required autocapitalize="none" autocomplete="username" value="${esc(usuario || '')}"></div>
+    <div class="campo"><label for="on">Contraseña nueva</label><input id="on" type="password" minlength="8" autocomplete="new-password" required><small>Mínimo 8 caracteres</small></div>
+    <div class="campo"><label for="on2">Repetila</label><input id="on2" type="password" minlength="8" autocomplete="new-password" required></div>
+    <button class="btn pri big" type="submit">Guardar y entrar</button>
+    <a href="#" id="vl" style="text-align:center;color:var(--tx2)">Volver</a></form>`;
+  document.getElementById('vl').addEventListener('click', (e) => {
+    e.preventDefault();
+    vistaLogin();
+  });
+  document.getElementById('fo').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const v = (x) => document.getElementById(x).value;
+    if (v('on') !== v('on2')) return toast('Las contraseñas no coinciden');
+    const r = await fetch('api/recuperar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usuario: v('ou'), nueva: v('on') }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return toast(j.error || 'No se pudo');
+    const l = await fetch('api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usuario: v('ou'), clave: v('on') }) });
+    toast(j.aviso || '¡Listo! Contraseña cambiada');
+    if (l.ok) {
+      location.hash = '#/';
+      router();
     }
   });
 }
@@ -689,7 +722,12 @@ function vistaClave() {
       <div class="campo"><label for="ka">Contraseña actual</label><input id="ka" type="password" autocomplete="current-password" required></div>
       <div class="campo"><label for="kn">Contraseña nueva</label><input id="kn" type="password" autocomplete="new-password" minlength="8" required><small>Mínimo 8 caracteres</small></div>
       <button class="btn pri big" type="submit">Guardar</button>
+      <a href="#" id="olv" style="text-align:center;color:var(--acc);font-weight:600">No me acuerdo la actual</a>
     </form>`;
+  document.getElementById('olv').addEventListener('click', async (e) => {
+    e.preventDefault();
+    vistaOlvide(st.yo?.usuario || (await api('/api/yo')).usuario);
+  });
   document.getElementById('fk').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {

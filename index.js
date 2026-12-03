@@ -1311,6 +1311,31 @@ function iniciarServidor() {
         res.setHeader('Set-Cookie', `nayes_sesion=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 86400}${esHttps(req) ? '; Secure' : ''}`);
         return enviarJson(res, 200, { ok: true });
       }
+      // Olvidé mi contraseña: solo desde la misma compu donde corre el programa
+      if (p === '/api/recuperar' && req.method === 'POST') {
+        if (!esLocal(req)) return enviarJson(res, 403, { error: 'Solo se puede desde la compu donde está el programa' });
+        const { usuario, nueva } = await leerCuerpo(req);
+        if (String(nueva || '').length < 8) return enviarJson(res, 400, { error: 'La contraseña nueva necesita al menos 8 caracteres' });
+        const usuarios = await leerUsuarios();
+        const u = usuarios.find((x) => x.usuario === String(usuario || '').trim().toLowerCase());
+        if (!u) return enviarJson(res, 400, { error: 'Ese usuario no existe' });
+        const esp = await obtenerEspacio(u.espacio);
+        let avisoNube = null;
+        if (esp.nube) {
+          try {
+            await nube.cambiarClave(esp, nueva);
+          } catch (e) {
+            log.warn(`[${esp.id}] Nube: no se pudo cambiar la contraseña (${e.message})`);
+            avisoNube = 'En la compu ya cambió. En el celu todavía sigue la contraseña vieja: avisale a Claude para arreglarlo.';
+          }
+        }
+        Object.assign(u, hashClave(nueva));
+        await guardarUsuarios(usuarios);
+        for (const [t, x] of Object.entries(sesiones)) if (x.usuario === u.usuario) delete sesiones[t];
+        await guardarSesiones();
+        log.info(`[${esp.id}] Contraseña de ${u.usuario} cambiada desde la compu (olvidada)`);
+        return enviarJson(res, 200, { ok: true, aviso: avisoNube });
+      }
       if (p === '/api/logout' && req.method === 'POST') {
         const s = sesionDe(req);
         if (s) {
