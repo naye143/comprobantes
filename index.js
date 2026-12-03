@@ -200,6 +200,13 @@ class Espacio {
   async cargar() {
     await asegurarDir(this.dir);
     this.cfg = await leerJson(this.configPath, {});
+    this.chats = await leerJson(path.join(this.dir, 'chats.json'), {});
+    this.idsGuardados = new Set(
+      (await fsp.readFile(this.mensajesPath, 'utf8').catch(() => ''))
+        .split('\n')
+        .map((l) => (l.match(/^\{"id":"([^"]+)"/) || [])[1])
+        .filter(Boolean)
+    );
     this.cuentasCfg = normalizarCuentas(await leerJson(this.cuentasPath, {}));
     this.procesados = { hashes: {}, operaciones: {}, gasto: {}, ...(await leerJson(this.procesadosPath, {})) };
     this.comprobantes.clear();
@@ -780,40 +787,77 @@ async function leerMensajeGuardado(esp, g) {
 // Vuelve a leer las fotos/PDF recibidos en las últimas N horas (los ya leídos no se duplican)
 async function releer(esp, horas) {
   const desde = Date.now() - horas * 3600 * 1000;
+  const res = { encontrados: 0, nuevos: 0, repetidos: 0, errores: 0, chats: 0 };
+  const contar = (r) => {
+    res.encontrados++;
+    if (r === 'nuevo') res.nuevos++;
+    else if (r === 'error') res.errores++;
+    else res.repetidos++;
+  };
+  // 1) Le pide a WhatsApp (al celu) el historial de los chats que tuvieron movimiento en ese tiempo
+  esp.releerDesde = desde;
+  esp.releerTareas = [];
+  try {
+    if (!esp.chats) esp.chats = await leerJson(path.join(esp.dir, 'chats.json'), {});
+    for (let vuelta = 0; vuelta < 4 && esp.sock; vuelta++) {
+      const pedir = Object.entries(esp.chats).filter(([jid, c]) => {
+        if (jid.endsWith('@g.us') && CFG.ignorarGrupos) return false;
+        if (!c.nuevo || c.nuevo.ts < desde) return false; // sin movimiento en ese tiempo
+        return vuelta === 0 || (c.viejo && c.viejo.ts > desde && c.viejo.ts !== c.pedidoDesde); // falta más para atrás
+      });
+      if (!pedir.length) break;
+      for (const [, c] of pedir) {
+        const ancla = vuelta === 0 ? c.nuevo : c.viejo;
+        c.pedidoDesde = ancla.ts;
+        try {
+          await esp.sock.fetchMessageHistory(50, ancla.key, ancla.ts);
+        } catch (e) {
+          log.warn(`[${esp.id}] No se pudo pedir historial: ${e.message}`);
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      if (vuelta === 0) res.chats = pedir.length;
+      await new Promise((r) => setTimeout(r, 12000)); // el celu tarda en mandar el historial
+    }
+    for (const r of await Promise.all(esp.releerTareas)) contar(r);
+  } finally {
+    esp.releerDesde = null;
+    esp.releerTareas = null;
+  }
+  // 2) Además, vuelve a leer las fotos/PDF guardados de ese tiempo (los ya leídos no se repiten)
   const txt = await fsp.readFile(esp.mensajesPath, 'utf8').catch(() => '');
-  const vistos = new Set();
+  const vistos = mensajesVistos.get(esp.id) || new Set();
   const lista = [];
+  const enLista = new Set();
   for (const l of txt.split('\n')) {
     if (!l.trim()) continue;
     try {
       const g = JSON.parse(l, BufferJSON.reviver);
-      if (g.ts >= desde && !vistos.has(g.id)) {
-        vistos.add(g.id);
+      if (g.ts >= desde && !enLista.has(g.id) && !vistos.has(g.id)) {
+        enLista.add(g.id);
         lista.push(g);
       }
     } catch {
       /* línea rota */
     }
   }
-  const res = { encontrados: lista.length, nuevos: 0, repetidos: 0, errores: 0 };
   for (const g of lista) {
     try {
-      const r = await new Promise((resolve, reject) => encolar(() => leerMensajeGuardado(esp, g).then(resolve, reject)));
-      if (r === 'nuevo') res.nuevos++;
-      else res.repetidos++;
+      contar(await new Promise((resolve, reject) => encolar(() => leerMensajeGuardado(esp, g).then(resolve, reject))));
+      vistos.add(g.id);
     } catch (e) {
-      res.errores++;
+      contar('error');
       log.warn(`[${esp.id}] Releer: no se pudo descargar un archivo (${e.message})`);
     }
   }
   log.info(`[${esp.id}] Releer ${horas} h: ${JSON.stringify(res)}`);
   return res;
 }
-// Borra referencias de más de 7 días para que el archivo no crezca sin fin
+// Borra referencias de más de 35 días para que el archivo no crezca sin fin
 async function limpiarMensajes(esp) {
   const txt = await fsp.readFile(esp.mensajesPath, 'utf8').catch(() => null);
   if (!txt) return;
-  const limite = Date.now() - 7 * 86400000;
+  const limite = Date.now() - 35 * 86400000; // se guardan 35 días para poder releer el mes
   const quedan = txt.split('\n').filter((l) => {
     try {
       return JSON.parse(l).ts >= limite;
@@ -930,12 +974,29 @@ async function iniciarWhatsApp(esp) {
   return sock;
 }
 
+// Recuerda el mensaje más nuevo y el más viejo de cada chat: sirven para pedirle a WhatsApp el historial
+function anotarChat(esp, msg, ts) {
+  const jid = msg.key?.remoteJid;
+  if (!jid || !ts || !msg.key?.id || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return;
+  if (!esp.chats) esp.chats = {};
+  const c = (esp.chats[jid] ||= {});
+  const k = { key: { remoteJid: jid, id: msg.key.id, fromMe: Boolean(msg.key.fromMe), participant: msg.key.participant }, ts };
+  if (!c.nuevo || ts > c.nuevo.ts) c.nuevo = k;
+  if (!c.viejo || ts < c.viejo.ts) c.viejo = k;
+  clearTimeout(esp.chatsT);
+  esp.chatsT = setTimeout(() => escribirJson(path.join(esp.dir, 'chats.json'), esp.chats).catch(() => {}), 3000);
+}
+
 const mensajesVistos = new Map(); // espacio -> Set de ids ya encolados (evita leer dos veces el mismo)
 function manejarMensaje(esp, msg, origen) {
   try {
     const ts = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp ?? 0) * 1000;
+    anotarChat(esp, msg, ts);
     const reciente = ts && Date.now() - ts < CFG.horasPendientes * 3600 * 1000;
-    if (origen !== 'nuevo' && !reciente) return;
+    const enReleer = esp.releerDesde && ts >= esp.releerDesde;
+    const delMes = ts && Date.now() - ts < 35 * 864e5;
+    if (origen !== 'nuevo' && !reciente && !enReleer && !delMes) return;
+    const leerAhora = origen === 'nuevo' || reciente || enReleer; // lo más viejo solo se guarda (para "Releer el mes")
     const jid = msg.key?.remoteJid || '';
     if (msg.key?.fromMe) return;
     if (jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return;
@@ -954,15 +1015,30 @@ function manejarMensaje(esp, msg, origen) {
     if (!vistos) mensajesVistos.set(esp.id, (vistos = new Set()));
     const id = msg.key?.id;
     if (id && vistos.has(id)) return;
-    if (id) vistos.add(id);
+    if (id && leerAhora) vistos.add(id);
 
     const numero = (msg.key.senderPn || msg.key.remoteJidAlt || msg.key.participant || jid).split('@')[0].split(':')[0];
     const remitente = `${msg.pushName || 'Sin nombre'} (+${numero})`;
 
     const guardado = { id, ts: ts || Date.now(), remitente, mime: media.mime, nombre: media.nombre, msg: { key: msg.key, message: contenido, messageTimestamp: msg.messageTimestamp } };
-    guardarMensaje(esp, guardado);
-    log.info(`[${esp.id}] 📥 ${media.mime} de ${remitente}${origen !== 'nuevo' ? ` (llegó con el programa apagado, vía ${origen})` : ''}`);
-    encolar(() => leerMensajeGuardado(esp, guardado).catch((e) => log.error(`[${esp.id}] No se pudo leer el archivo: ${e.message}`)));
+    if (!esp.idsGuardados) esp.idsGuardados = new Set();
+    if (!id || !esp.idsGuardados.has(id)) {
+      guardarMensaje(esp, guardado);
+      if (id) esp.idsGuardados.add(id);
+    }
+    if (!leerAhora) return;
+    log.info(`[${esp.id}] 📥 ${media.mime} de ${remitente}${origen !== 'nuevo' ? ` (${origen})` : ''}`);
+    const tarea = new Promise((ok) =>
+      encolar(() =>
+        leerMensajeGuardado(esp, guardado)
+          .then(ok)
+          .catch((e) => {
+            log.error(`[${esp.id}] No se pudo leer el archivo: ${e.message}`);
+            ok('error');
+          })
+      )
+    );
+    if (esp.releerTareas) esp.releerTareas.push(tarea);
   } catch (e) {
     log.warn(`[${esp.id}] Mensaje no procesado: ${e.message}`);
   }
@@ -1464,7 +1540,7 @@ function iniciarServidor() {
         }
         if (p === '/api/releer' && req.method === 'POST') {
           const { horas } = await leerCuerpo(req);
-          const h = Math.min(Math.max(Number(horas) || 5, 1), 168);
+          const h = Math.min(Math.max(Number(horas) || 5, 1), 24 * 35);
           if (esp.estado !== 'conectado') return enviarJson(res, 400, { error: 'WhatsApp no está conectado' });
           if (esp.releyendo) return enviarJson(res, 409, { error: 'Ya está releyendo, esperá un momento' });
           esp.releyendo = true;
@@ -1729,7 +1805,7 @@ const accionesNube = {
       if (esp.releyendo) throw new Error('Ya está releyendo, esperá un momento');
       esp.releyendo = true;
       try {
-        return await releer(esp, Math.min(Math.max(Number(p.horas) || 5, 1), 168));
+        return await releer(esp, Math.min(Math.max(Number(p.horas) || 5, 1), 24 * 35));
       } finally {
         esp.releyendo = false;
       }

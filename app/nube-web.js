@@ -295,7 +295,7 @@
     }
     if (p === '/api/whatsapp/vincular') return pedido({ tipo: 'vincular', numero: body.numero || '' }, 60);
     if (p === '/api/whatsapp/desvincular') return pedido({ tipo: 'desvincular' }, 60);
-    if (p === '/api/releer') return pedido({ tipo: 'releer', horas: body.horas || 5 }, 300);
+    if (p === '/api/releer') return pedido({ tipo: 'releer', horas: body.horas || 5 }, 900);
     throw new Error('No disponible desde el celu');
   };
 

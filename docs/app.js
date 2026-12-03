@@ -542,8 +542,8 @@ async function vistaWhatsApp(silencioso) {
     cuerpo = `<div class="qr-box"><span class="estado ok" style="font-size:15px">✓ Conectado</span>
       <p style="margin:0">Los comprobantes que te manden por WhatsApp aparecen solos en la app.</p></div>
       <div class="qr-box"><b>¿Falta algún comprobante?</b>
-      <p style="margin:0;color:var(--tx2);font-size:14px">Vuelve a leer las fotos y PDF que llegaron. Los que ya estaban no se repiten.</p>
-      <div style="display:flex;gap:8px;width:100%"><button class="btn pri big" data-releer="5">Últimas 5 horas</button><button class="btn pri big" data-releer="24">Último día</button></div>
+      <p style="margin:0;color:var(--tx2);font-size:14px">Revisa los chats y lee las fotos y PDF que falten. Los que ya estaban no se repiten.</p>
+      <div style="display:flex;gap:8px;width:100%"><button class="btn pri big" data-releer="5">5 horas</button><button class="btn pri big" data-releer="24">Hoy</button><button class="btn pri big" data-releer="720">El mes</button></div>
       <span id="relres" style="font-size:14px;color:var(--tx2)"></span></div>
       <div style="padding:0 16px"><button class="btn peligro" id="desv">Desvincular WhatsApp</button></div>`;
   } else if (w.codigo) {
@@ -590,12 +590,12 @@ async function vistaWhatsApp(silencioso) {
     b.addEventListener('click', async () => {
       const $r = document.getElementById('relres');
       $app.querySelectorAll('[data-releer]').forEach((x) => (x.disabled = true));
-      $r.textContent = 'Leyendo… puede tardar un poco.';
+      $r.textContent = 'Revisando los chats de WhatsApp… puede tardar unos minutos. No cierres esta pantalla.';
       try {
         const r = await postJson('/api/releer', { horas: Number(b.dataset.releer) });
         $r.textContent = r.encontrados
           ? `Encontré ${r.encontrados} archivo(s): ${r.nuevos} nuevo(s), ${r.repetidos} ya estaban${r.errores ? `, ${r.errores} no se pudieron descargar` : ''}.`
-          : 'No hay fotos ni PDF guardados en ese tiempo. Solo puedo releer los que el programa recibió estando prendido.';
+          : 'No encontré fotos ni PDF en ese tiempo. Si sabés que hay, reenviá el comprobante al WhatsApp conectado.';
         if (r.nuevos) toast(`¡${r.nuevos} comprobante(s) nuevo(s)!`);
       } catch (err) {
         $r.textContent = err.message;
