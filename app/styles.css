@@ -154,3 +154,6 @@ select.btn { padding-right: 8px; max-width: 100%; }
 .pasos { margin: 0; padding-left: 20px; text-align: left; font-size: 14px; line-height: 1.5; color: var(--tx); }
 .aviso-cta { margin: 14px 20px 0; padding: 14px; border-radius: 16px; border: 1px solid var(--bd); display: flex; align-items: center; justify-content: space-between; gap: 12px; text-decoration: none; color: var(--tx); font-size: 14px; font-weight: 600; }
 .btn.peligro { color: #B3261E; border-color: #F2C4C0; }
+
+.aviso-nube { display:flex; flex-direction:column; gap:2px; padding:14px 16px; }
+.aviso-nube small { color: var(--tx2); font-size: 13px; }

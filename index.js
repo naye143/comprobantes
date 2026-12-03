@@ -26,6 +26,7 @@ import pino from 'pino';
 import QRCode from 'qrcode';
 import sharp from 'sharp';
 import { PDFDocument } from 'pdf-lib';
+import * as nube from './nube.js';
 import Anthropic from '@anthropic-ai/sdk';
 import {
   makeWASocket,
@@ -72,6 +73,7 @@ const CFG = {
   maxPaginasPdf: num(env.MAX_PAGINAS_PDF, 2),
 
   qrSegundos: num(env.QR_SEGUNDOS, 120), // cuánto dura cada QR en pantalla
+  linkApp: 'https://naye143.github.io/comprobantes/',
   autoActualizar: bool(env.AUTO_ACTUALIZAR, true), // baja solo las mejoras desde GitHub
   repoGitHub: env.REPO_GITHUB || 'naye143/comprobantes',
   horasPendientes: num(env.HORAS_PENDIENTES, 24), // al prender, lee los comprobantes de las últimas N horas
@@ -214,6 +216,7 @@ class Espacio {
     } catch {
       /* sin registro todavía */
     }
+    await nube.cargarSesion(this);
     return this;
   }
   aplicar(r) {
@@ -230,12 +233,16 @@ class Espacio {
     const r = { ts: new Date().toISOString(), ...entrada };
     await fsp.appendFile(this.registroPath, JSON.stringify(r) + '\n');
     this.aplicar(r);
+    nube.marcarPendiente(this, r.hash);
   }
   guardarProcesados() {
     return escribirJson(this.procesadosPath, this.procesados);
   }
-  async guardarCuentas() {
+  async guardarCuentas({ desdeNube = null } = {}) {
     await escribirJson(this.cuentasPath, this.cuentasCfg);
+    this.cfg.cuentasActualizado = desdeNube || Date.now();
+    await this.guardarConfig();
+    if (!desdeNube) nube.subirCuentas(this).catch((e) => log.warn(`[${this.id}] Nube: no se pudieron subir las cuentas (${e.message})`));
   }
   guardarConfig() {
     return escribirJson(this.configPath, this.cfg);
@@ -961,6 +968,28 @@ function manejarMensaje(esp, msg, origen) {
   }
 }
 
+async function vincularWhatsApp(esp, n) {
+  esp.codigo = null;
+  esp.error = null;
+  esp.numeroPedido = n || null;
+  if (esp.sock) {
+    try {
+      esp.sock.end(undefined);
+    } catch {
+      /* ignore */
+    }
+    esp.sock = null;
+  }
+  if (!esp.vinculado() && fs.existsSync(esp.authDir)) {
+    await fsp.rm(esp.authDir, { recursive: true, force: true }).catch(() => fsp.rename(esp.authDir, esp.authDir + '_vieja_' + Date.now()));
+  }
+  if (n) {
+    esp.cfg.whatsapp_numero = n;
+    await esp.guardarConfig();
+  }
+  await iniciarWhatsApp(esp);
+}
+
 async function desvincularWhatsApp(esp) {
   if (esp.sock) {
     try {
@@ -1197,6 +1226,9 @@ function iniciarServidor() {
         const u = (await leerUsuarios()).find((x) => x.usuario === String(usuario || '').trim().toLowerCase());
         if (!u || !claveOk(u, clave || '')) return enviarJson(res, 401, { error: 'Usuario o contraseña incorrectos' });
         intentosLogin.delete(ipDe(req));
+        obtenerEspacio(u.espacio)
+          .then((e) => (e.nube ? null : nube.conectar(e, u.usuario, clave)))
+          .catch((e) => log.warn(`[${u.espacio}] No se pudo conectar la nube: ${e.message}`));
         const token = crypto.randomBytes(32).toString('hex');
         sesiones[token] = { usuario: u.usuario, espacio: u.espacio, exp: Date.now() + 60 * DIA };
         await guardarSesiones();
@@ -1427,25 +1459,7 @@ function iniciarServidor() {
           if (esp.estado === 'conectado') return enviarJson(res, 400, { error: 'Ya está conectado' });
           const n = soloDigitos(numero);
           if (numero && (n.length < 10 || n.length > 15)) return enviarJson(res, 400, { error: 'Número inválido. Ej: 5491123456789' });
-          esp.codigo = null;
-          esp.error = null;
-          esp.numeroPedido = n || null;
-          if (esp.sock) {
-            try {
-              esp.sock.end(undefined);
-            } catch {
-              /* ignore */
-            }
-            esp.sock = null;
-          }
-          if (!esp.vinculado() && fs.existsSync(esp.authDir)) {
-            await fsp.rm(esp.authDir, { recursive: true, force: true }).catch(() => fsp.rename(esp.authDir, esp.authDir + '_vieja_' + Date.now()));
-          }
-          if (n) {
-            esp.cfg.whatsapp_numero = n;
-            await esp.guardarConfig();
-          }
-          await iniciarWhatsApp(esp);
+          await vincularWhatsApp(esp, n);
           return enviarJson(res, 200, { ok: true });
         }
         if (p === '/api/releer' && req.method === 'POST') {
@@ -1464,11 +1478,26 @@ function iniciarServidor() {
           await desvincularWhatsApp(esp);
           return enviarJson(res, 200, { ok: true });
         }
+        if (p === '/api/nube') {
+          return enviarJson(res, 200, { ...nube.estadoNube(esp), link: CFG.linkApp, qr: await QRCode.toDataURL(CFG.linkApp, { width: 360, margin: 1 }) });
+        }
+        if (p === '/api/nube/conectar' && req.method === 'POST') {
+          const { clave } = await leerCuerpo(req);
+          const u = usuarios.find((x) => x.usuario === s.usuario);
+          if (!u || !claveOk(u, clave || '')) return enviarJson(res, 400, { error: 'La contraseña no es correcta' });
+          try {
+            await nube.conectar(esp, u.usuario, clave);
+            return enviarJson(res, 200, { ok: true, ...nube.estadoNube(esp), link: CFG.linkApp });
+          } catch (e) {
+            return enviarJson(res, 400, { error: e.message });
+          }
+        }
         if (p === '/api/clave' && req.method === 'POST') {
           const { actual, nueva } = await leerCuerpo(req);
           if (String(nueva || '').length < 8) return enviarJson(res, 400, { error: 'La contraseña nueva necesita al menos 8 caracteres' });
           const u = usuarios.find((x) => x.usuario === s.usuario);
           if (!u || !claveOk(u, actual || '')) return enviarJson(res, 400, { error: 'La contraseña actual no es correcta' });
+          if (esp.nube) await nube.cambiarClave(esp, nueva).catch((e) => log.warn(`[${esp.id}] Nube: no se cambió la contraseña (${e.message})`));
           Object.assign(u, hashClave(nueva));
           await guardarUsuarios(usuarios);
           for (const [t, x] of Object.entries(sesiones)) if (x.usuario === s.usuario && t !== s.token) delete sesiones[t];
@@ -1687,6 +1716,46 @@ const argValor = (args, nombre) => {
   return i >= 0 ? args[i + 1] : null;
 };
 
+// Lo que la app web (celu) le pide a la compu
+const accionesNube = {
+  async cuentasDesdeNube(esp, remotas) {
+    const cfg = normalizarCuentas({ ...esp.cuentasCfg, cuentas: remotas.cuentas.map((c) => ({ ...(esp.cuentasCfg.cuentas.find((x) => x.id === c.id) || {}), ...c })) });
+    esp.cuentasCfg = cfg;
+    await esp.guardarCuentas({ desdeNube: remotas.actualizado });
+  },
+  async pedido(esp, p) {
+    if (p.tipo === 'releer') {
+      if (esp.estado !== 'conectado') throw new Error('WhatsApp no está conectado');
+      if (esp.releyendo) throw new Error('Ya está releyendo, esperá un momento');
+      esp.releyendo = true;
+      try {
+        return await releer(esp, Math.min(Math.max(Number(p.horas) || 5, 1), 168));
+      } finally {
+        esp.releyendo = false;
+      }
+    }
+    if (p.tipo === 'asignar') {
+      const c = esp.comprobantes.get(String(p.hash || ''));
+      const valida = p.cuenta === 'desconocidos' || esp.cuentasCfg.cuentas.some((x) => x.id === p.cuenta);
+      if (!c || !valida) throw new Error('Datos inválidos');
+      await esp.registrar({ tipo: 'reasignar', hash: c.hash, destino: p.cuenta });
+      return {};
+    }
+    if (p.tipo === 'vincular') {
+      if (esp.estado === 'conectado') throw new Error('Ya está conectado');
+      const n = soloDigitos(p.numero);
+      if (p.numero && (n.length < 10 || n.length > 15)) throw new Error('Número inválido. Ej: 5491123456789');
+      await vincularWhatsApp(esp, n);
+      return {};
+    }
+    if (p.tipo === 'desvincular') {
+      await desvincularWhatsApp(esp);
+      return {};
+    }
+    throw new Error('Pedido desconocido');
+  },
+};
+
 async function main() {
   const args = process.argv.slice(2);
   await asegurarDir(CFG.espaciosDir);
@@ -1733,6 +1802,7 @@ async function main() {
     throw e;
   }
   await fsp.writeFile(path.join(DATA_DIR, 'programa.pid'), String(process.pid)).catch(() => {});
+  nube.iniciar({ espacios, log, acciones: accionesNube });
   iniciarActualizador();
 
   // Carga todos los espacios y conecta los WhatsApp que ya estaban vinculados

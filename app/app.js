@@ -11,6 +11,27 @@ const $badge = document.getElementById('badge');
 const $toast = document.getElementById('toast');
 
 const st = { periodo: 'hoy', cuentas: [], timer: null, yo: null };
+// Abierta desde el link (GitHub): los datos vienen de la nube. Abierta en la compu: del programa.
+const NUBE = location.hostname.endsWith('.github.io') || new URLSearchParams(location.search).has('nube');
+const VACIO = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+// Foto o PDF de un comprobante: en la compu es una dirección; en la nube se baja y se pone después
+const srcArch = (hash) => (NUBE ? `src="${VACIO}" data-arch="${hash}"` : `src="api/archivo?h=${hash}"`);
+const blobArch = async (hash) => (NUBE ? window.nubeArchivo(hash) : (await fetch('api/archivo?h=' + hash, { credentials: 'same-origin' })).blob());
+function hidratarArchivos() {
+  if (!NUBE) return;
+  document.querySelectorAll('[data-arch]').forEach(async (el) => {
+    const h = el.dataset.arch;
+    el.removeAttribute('data-arch');
+    try {
+      const url = URL.createObjectURL(await blobArch(h));
+      if (el.tagName === 'A') el.href = url;
+      else el.src = url;
+    } catch {
+      if (el.tagName === 'IMG') el.replaceWith(Object.assign(document.createElement('span'), { textContent: 'SIN FOTO' }));
+    }
+  });
+}
+if (NUBE) new MutationObserver(hidratarArchivos).observe(document.getElementById('app'), { childList: true, subtree: true });
 const postJson = (url, body) => api(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -38,7 +59,8 @@ function toast(msg) {
 }
 
 async function api(url, opts) {
-  const r = await fetch(url, { credentials: 'same-origin', ...opts });
+  if (NUBE) return window.nubeApi(url, opts);
+  const r = await fetch(url.replace(/^\/api\//, 'api/'), { credentials: 'same-origin', ...opts });
   if (r.status === 401) throw Object.assign(new Error('login'), { login: true });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Error ' + r.status);
   return r.json();
@@ -96,10 +118,10 @@ async function vistaResumen(silencioso) {
       <span class="total-lbl">Total recibido</span>
       <span class="total num">${plata(r.total)}</span>
       <span class="sub">${r.cantidad} comprobantes · ${r.ordenados} ordenados · ${r.revisar} para revisar</span>
-      <a class="pill" href="#/ajustes/whatsapp" style="text-decoration:none"><span class="dot ${conectado ? '' : 'off'}"></span>WhatsApp ${conectado ? 'conectado' : esc(r.whatsapp)}</a>
+      <a class="pill" href="#/ajustes/whatsapp" style="text-decoration:none"><span class="dot ${conectado ? '' : 'off'}"></span>${r.whatsapp === 'compu apagada' ? 'Compu apagada' : 'WhatsApp ' + (conectado ? 'conectado' : esc(r.whatsapp))}</a>
     </header>
     ${!r.cuentas.length ? `<a class="aviso-cta" href="#/ajustes/cuentas"><span>Cargá tus cuentas (alias, CBU, CUIT) para que los comprobantes se ordenen solos</span><span class="btn pri">Cargar</span></a>` : ''}
-    ${!conectado && r.whatsapp !== 'reconectando' ? `<a class="aviso-cta" href="#/ajustes/whatsapp"><span>Vinculá tu WhatsApp Business para empezar a recibir comprobantes</span><span class="btn pri">Vincular</span></a>` : ''}
+    ${!conectado && !['reconectando', 'compu apagada', 'sin conectar la compu'].includes(r.whatsapp) ? `<a class="aviso-cta" href="#/ajustes/whatsapp"><span>Vinculá tu WhatsApp Business para empezar a recibir comprobantes</span><span class="btn pri">Vincular</span></a>` : ''}
     <div class="sec"><h2>Por cuenta</h2><a href="#/cuentas">Ver todas</a></div>
     <div class="bars">${bars || '<p class="empty">Todavía no llegaron comprobantes.</p>'}</div>
     ${rev}`;
@@ -148,7 +170,7 @@ function tarjeta(i) {
     ? 'SIN<br>FOTO'
     : esPdf
       ? 'PDF'
-      : `<img src="/api/archivo?h=${i.hash}" alt="" loading="lazy">`;
+      : `<img ${srcArch(i.hash)} alt="" loading="lazy">`;
   return `<article class="card ${i.revisar ? 'rev' : ''}">
     <a class="thumb" href="#/v/${i.hash}" aria-label="Ver comprobante">${thumb}</a>
     <div class="card-b">
@@ -232,17 +254,17 @@ async function vistaDetalle(hash) {
   const linea = (o) => (o ? [o.titular, o.banco_o_billetera, o.alias, o.cbu_cvu, o.cuit_cuil].filter(Boolean).join(' · ') : '');
   const esPdf = i.mime === 'application/pdf';
   const visor = !i.tiene_archivo
-    ? '<p class="empty">El archivo no está guardado en esta compu.</p>'
+    ? `<p class="empty">${NUBE ? 'Este archivo quedó solo en la compu (es muy pesado para la nube).' : 'El archivo no está guardado en esta compu.'}</p>`
     : esPdf
-      ? `<iframe src="/api/archivo?h=${i.hash}" title="Comprobante PDF"></iframe>`
-      : `<img src="/api/archivo?h=${i.hash}" alt="Comprobante de ${esc(plata(i.monto, i.moneda))}">`;
+      ? `<iframe ${srcArch(i.hash)} title="Comprobante PDF"></iframe>`
+      : `<img ${srcArch(i.hash)} alt="Comprobante de ${esc(plata(i.monto, i.moneda))}">`;
   const opciones = [`<option value="desconocidos"${i.revisar ? ' selected' : ''}>Desconocido / Revisar</option>`]
     .concat(st.cuentas.map((c) => `<option value="${esc(c.id)}"${c.id === i.cuenta_id ? ' selected' : ''}>${esc(c.nombre)}</option>`))
     .join('');
   $app.innerHTML = `
     <div class="top"><button class="icon-btn" id="volver" aria-label="Volver">${ICON.back}</button><h1>${esc(plata(i.monto, i.moneda))}</h1></div>
     ${i.tiene_archivo ? `<div class="bar-acts"><button class="btn pri big" id="sh">${ICON.share}Compartir</button>
-      <a class="btn big" href="/api/archivo?h=${i.hash}" download>${ICON.down}Descargar</a></div>` : ''}
+      <a class="btn big" ${NUBE ? `href="#" data-arch="${i.hash}"` : `href="api/archivo?h=${i.hash}"`} download="comprobante_${i.hash.slice(0, 6)}.${esPdf ? 'pdf' : 'jpg'}">${ICON.down}Descargar</a></div>` : ''}
     <div class="asig"><label for="cta">${i.revisar ? 'Asignar a una cuenta' : 'Cuenta'}</label>
       <select id="cta">${opciones}</select></div>
     ${i.revisar && i.motivo ? `<div class="warn" style="margin-top:12px">${esc(i.motivo)}</div>` : ''}
@@ -276,7 +298,8 @@ async function vistaLogin() {
   clearInterval(st.timer);
   st.yo = null;
   st.cuentas = [];
-  const setup = await fetch('/api/setup').then((r) => r.json()).catch(() => ({}));
+  if (NUBE) return vistaLoginNube();
+  const setup = await fetch('api/setup').then((r) => r.json()).catch(() => ({}));
   if (setup.necesita) return vistaPrimerUsuario(setup.local, setup.conCodigo);
   $app.innerHTML = `<form class="login"><h1 class="num" style="color:var(--acc);font-size:32px">Comprobantes</h1>
     <p style="margin:0;color:var(--tx2)">Entrá con tu usuario para ver tus comprobantes.</p>
@@ -285,7 +308,7 @@ async function vistaLogin() {
     <button class="btn pri big" type="submit">Entrar</button></form>`;
   $app.querySelector('form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const r = await fetch('/api/login', {
+    const r = await fetch('api/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ usuario: document.getElementById('usr').value, clave: document.getElementById('clave').value }),
@@ -294,6 +317,29 @@ async function vistaLogin() {
       location.hash = '#/';
       router();
     } else toast((await r.json().catch(() => ({}))).error || 'No se pudo entrar');
+  });
+}
+
+function vistaLoginNube() {
+  $app.innerHTML = `<form class="login"><h1 class="num" style="color:var(--acc);font-size:32px">Comprobantes</h1>
+    <p style="margin:0;color:var(--tx2)">Entrá con el mismo usuario y contraseña que usás en la compu.</p>
+    <div class="campo"><label for="usr">Usuario</label><input id="usr" autocomplete="username" autocapitalize="none" required></div>
+    <div class="campo"><label for="clave">Contraseña</label><input id="clave" type="password" autocomplete="current-password" required></div>
+    <button class="btn pri big" type="submit">Entrar</button></form>`;
+  $app.querySelector('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const b = e.target.querySelector('button');
+    b.disabled = true;
+    b.textContent = 'Entrando…';
+    try {
+      await window.nubeLogin(document.getElementById('usr').value, document.getElementById('clave').value);
+      location.hash = '#/';
+      router();
+    } catch (err) {
+      toast(err.message);
+      b.disabled = false;
+      b.textContent = 'Entrar';
+    }
   });
 }
 
@@ -315,14 +361,14 @@ function vistaPrimerUsuario(local, conCodigo) {
     e.preventDefault();
     const v = (x) => document.getElementById(x).value;
     if (v('clave') !== v('clave2')) return toast('Las contraseñas no coinciden');
-    const r = await fetch('/api/setup', {
+    const r = await fetch('api/setup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ nombre: v('nom'), usuario: v('usr').trim().toLowerCase(), clave: v('clave'), codigo: document.getElementById('cod')?.value.trim() }),
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) return toast(j.error || 'No se pudo crear');
-    const l = await fetch('/api/login', {
+    const l = await fetch('api/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ usuario: v('usr').trim().toLowerCase(), clave: v('clave') }),
@@ -469,15 +515,17 @@ async function vistaAjustes() {
     <div class="menu">
       <a href="#/ajustes/whatsapp"><span>WhatsApp Business<small>De acá salen los comprobantes</small></span><span class="estado ${ok ? 'ok' : ''}">${ok ? 'Conectado' : esc(yo.whatsapp)}</span></a>
       <a href="#/ajustes/cuentas"><span>Mis cuentas<small>Alias, CBU/CVU y CUIT donde te pagan</small></span><span class="estado ok">${yo.cuentas}</span></a>
+      ${NUBE ? `<div class="aviso-nube"><b>${yo.compu ? '🟢 Compu prendida' : '⚪ Compu apagada'}</b><small>${yo.compu ? 'Los comprobantes nuevos entran solos.' : 'Lo que ya llegó lo ves igual. Los nuevos entran cuando la prendas.'}</small></div>` : '<a href="#/ajustes/celu"><span>App en el celu<small>Ver los comprobantes desde cualquier lado</small></span><span aria-hidden="true">›</span></a>'}
       ${yo.admin ? '<a href="#/ajustes/usuarios"><span>Usuarios<small>Crear o borrar usuarios</small></span><span aria-hidden="true">›</span></a>' : ''}
       ${yo.admin ? '<a href="#/ajustes/claves"><span>Claves del servidor<small>Claude y Telegram</small></span><span aria-hidden="true">›</span></a>' : ''}
       ${yo.admin ? '<a href="#/ajustes/actualizacion"><span>Actualizaciones<small>Se actualiza sola desde GitHub</small></span><span aria-hidden="true">›</span></a>' : ''}
       ${yo.admin ? '<a href="#/ajustes/registro"><span>Registro<small>Lo que hizo el programa (para revisar problemas)</small></span><span aria-hidden="true">›</span></a>' : ''}
-      <a href="#/ajustes/clave"><span>Cambiar contraseña</span><span aria-hidden="true">›</span></a>
+      ${NUBE ? '' : '<a href="#/ajustes/clave"><span>Cambiar contraseña</span><span aria-hidden="true">›</span></a>'}
       <button class="item" id="salir"><span>Cerrar sesión</span><span aria-hidden="true">›</span></button>
     </div>`;
   document.getElementById('salir').addEventListener('click', async () => {
-    await fetch('/api/logout', { method: 'POST' });
+    if (NUBE) await api('/api/logout');
+    else await fetch('api/logout', { method: 'POST' });
     vistaLogin();
   });
 }
@@ -505,7 +553,7 @@ async function vistaWhatsApp(silencioso) {
       <small style="color:var(--tx2)">Vence en unos minutos. Si vence, pedí otro.</small>
       <button class="btn" id="otra">Pedir otro / usar QR</button></div>`;
   } else if (w.hayQr) {
-    cuerpo = `<div class="qr-box"><img src="/api/whatsapp/qr.png?t=${Date.now()}" alt="Código QR para vincular WhatsApp">
+    cuerpo = `<div class="qr-box"><img src="${NUBE ? w.qrUrl : 'api/whatsapp/qr.png?t=' + Date.now()}" alt="Código QR para vincular WhatsApp">
       <ol class="pasos"><li>En el celu, abrí <b>WhatsApp Business</b> → <b>Ajustes</b> → <b>Dispositivos vinculados</b>.</li>
       <li>Tocá <b>Vincular dispositivo</b> y apuntá la cámara a este QR.</li></ol>
       <small style="color:var(--tx2)">Este QR dura unos ${Math.round((w.qrSegundos || 120) / 60)} minutos. Si vence, aparece otro solo.</small></div>
@@ -654,10 +702,51 @@ function vistaClave() {
   });
 }
 
+async function vistaCelu() {
+  marcarTab('ajustes');
+  clearInterval(st.timer);
+  const n = await api('/api/nube');
+  const volver = `<div class="top"><a class="icon-btn" href="#/ajustes" aria-label="Volver">${ICON.back}</a><h1>App en el celu</h1></div>`;
+  if (n.conectada) {
+    $app.innerHTML = `${volver}
+      <div class="qr-box"><span class="estado ok" style="font-size:15px">✓ Activada</span>
+      <p style="margin:0">Abrí este link en el celu (o en cualquier compu) y entrá con tu usuario <b>${esc(n.usuario)}</b> y tu contraseña:</p>
+      <a class="codigo" style="font-size:17px;word-break:break-all" href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.link.replace('https://', ''))}</a>
+      <img src="${esc(n.qr || '')}" alt="" style="width:180px;${n.qr ? '' : 'display:none'}">
+      <ol class="pasos"><li>Escaneá el QR con la cámara del celu, o mandate el link por WhatsApp.</li>
+      <li>En Chrome tocá <b>⋮ → Agregar a pantalla de inicio</b> y te queda el ícono como app.</li></ol>
+      ${n.pendientes ? `<small style="color:var(--tx2)">Subiendo ${n.pendientes} comprobante(s)…</small>` : ''}
+      ${n.error ? `<div class="warn">${esc(n.error)}</div>` : ''}</div>`;
+    if (n.pendientes) st.timer = setInterval(() => location.hash === '#/ajustes/celu' && vistaCelu(), 6000);
+    return;
+  }
+  $app.innerHTML = `${volver}
+    <div class="qr-box"><p style="margin:0">Así ves tus comprobantes desde el celu, en cualquier lado, aunque la compu esté apagada. Es gratis.</p></div>
+    <form class="form" id="fn"><div class="campo"><label for="kc">Escribí tu contraseña para activarla</label>
+    <input id="kc" type="password" autocomplete="current-password" required><small>La misma con la que entrás acá. En el celu vas a usar el mismo usuario y contraseña.</small></div>
+    <button class="btn pri big" type="submit">Activar</button></form>
+    ${n.error ? `<div class="warn" style="margin:12px 16px">${esc(n.error)}</div>` : ''}`;
+  document.getElementById('fn').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const b = e.target.querySelector('button');
+    b.disabled = true;
+    b.textContent = 'Activando…';
+    try {
+      await postJson('/api/nube/conectar', { clave: document.getElementById('kc').value });
+      toast('¡Listo! App del celu activada');
+      vistaCelu();
+    } catch (err) {
+      toast(err.message);
+      b.disabled = false;
+      b.textContent = 'Activar';
+    }
+  });
+}
+
 // ---------- Compartir (a WhatsApp del proveedor, etc.) ----------
 async function compartir(i) {
   try {
-    const blob = await (await fetch('/api/archivo?h=' + i.hash, { credentials: 'same-origin' })).blob();
+    const blob = await blobArch(i.hash);
     const ext = i.mime === 'application/pdf' ? 'pdf' : (i.mime.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
     const nombre = `comprobante_${(i.monto ?? 'sin-monto').toString().replace('.', ',')}_${i.hash.slice(0, 6)}.${ext}`;
     const archivo = new File([blob], nombre, { type: i.mime });
@@ -678,9 +767,23 @@ async function compartir(i) {
 }
 
 // ---------- Router ----------
+let cargaNube = null;
 async function router() {
   const h = location.hash.replace(/^#/, '') || '/';
   try {
+    if (NUBE) {
+      if (!cargaNube) {
+        $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
+        cargaNube = new Promise((ok, mal) => {
+          const s = document.createElement('script');
+          s.src = 'nube-web.js?v=1';
+          s.onload = () => window.nubeListo.then(ok, mal);
+          s.onerror = () => mal(new Error('Sin internet'));
+          document.head.appendChild(s);
+        });
+      }
+      await cargaNube;
+    }
     if (h === '/') await vistaResumen();
     else if (h === '/cuentas') await vistaCuentas();
     else if (h === '/todos') await vistaTodos();
@@ -688,6 +791,7 @@ async function router() {
     else if (h === '/ajustes/whatsapp') await vistaWhatsApp();
     else if (h === '/ajustes/cuentas') await vistaMisCuentas();
     else if (h === '/ajustes/clave') vistaClave();
+    else if (h === '/ajustes/celu') await vistaCelu();
     else if (h === '/ajustes/usuarios') await vistaUsuarios();
     else if (h === '/ajustes/claves') await vistaClaves();
     else if (h === '/ajustes/registro') await vistaRegistro();
@@ -703,6 +807,12 @@ async function router() {
   }
 }
 window.addEventListener('hashchange', router);
+// En la nube los datos llegan solos: refrescar la pantalla de resumen/listas cuando cambian
+window.addEventListener('nube-cambio', () => {
+  const h = location.hash.replace(/^#/, '') || '/';
+  if (h === '/' ) vistaResumen(true).catch(() => {});
+  else if (h.startsWith('/c/')) vistaLista(decodeURIComponent(h.slice(3)), true).catch(() => {});
+});
 router();
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
