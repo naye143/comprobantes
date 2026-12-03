@@ -220,7 +220,9 @@ export async function subirCuentas(esp) {
 }
 
 let ultimoEstado = new Map();
+let estadoExtra = () => ({});
 async function subirEstado(esp, extra = {}) {
+  extra = { ...estadoExtra(), ...extra };
   const qrId = esp.qr ? esp.qr.slice(-24) : null;
   const firma = JSON.stringify([esp.estado, qrId, esp.codigo, esp.error, esp.cfg.whatsapp_numero, extra]);
   const prev = ultimoEstado.get(esp.id);
@@ -242,7 +244,8 @@ async function subirEstado(esp, extra = {}) {
 }
 
 // ---------- Ciclo: sube lo pendiente y atiende los pedidos de la app ----------
-export function iniciar({ espacios, log, acciones, intervalo = 6000 }) {
+export function iniciar({ espacios, log, acciones, intervalo = 6000, extraEstado = () => ({}) }) {
+  estadoExtra = extraEstado;
   let corriendo = false;
   const vuelta = async () => {
     if (corriendo) return;

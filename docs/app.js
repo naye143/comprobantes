@@ -79,6 +79,53 @@ function auto(fn) {
   st.timer = setInterval(() => document.visibilityState === 'visible' && fn(true), 30000);
 }
 
+// ---------- Agregar a la pantalla de inicio (celu) ----------
+let pedidoInstalar = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  pedidoInstalar = e;
+  if ((location.hash || '#/') === '#/') vistaResumen(true).catch(() => {});
+});
+const yaInstalada = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const esCelu = () => matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820;
+const esIphone = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
+function cerroInstalar() {
+  try {
+    return localStorage.getItem('instalar-cerrado') === '1';
+  } catch {
+    return false;
+  }
+}
+function bannerInstalar() {
+  if (yaInstalada() || !esCelu() || cerroInstalar()) return '';
+  const como = pedidoInstalar
+    ? ''
+    : esIphone()
+      ? '<small>Tocá <b>Compartir</b> (el cuadrito con la flecha) y después <b>Agregar a inicio</b>.</small>'
+      : '<small>Tocá <b>⋮</b> arriba a la derecha y después <b>Agregar a pantalla de inicio</b>.</small>';
+  return `<div class="aviso-cta" id="instalar"><span><b>Agregá la app a tu inicio</b><br>${como || '<small>Así la abrís con un toque, como cualquier app.</small>'}</span>
+    <span style="display:flex;flex-direction:column;gap:6px">${pedidoInstalar ? '<button class="btn pri" id="inst-si">Agregar</button>' : ''}<button class="btn" id="inst-no">Ahora no</button></span></div>`;
+}
+function engancharInstalar() {
+  document.getElementById('inst-si')?.addEventListener('click', async () => {
+    const p = pedidoInstalar;
+    pedidoInstalar = null;
+    if (!p) return;
+    p.prompt();
+    const r = await p.userChoice.catch(() => null);
+    if (r && r.outcome === 'accepted') toast('¡Listo! Ya la tenés en tu pantalla de inicio');
+    document.getElementById('instalar')?.remove();
+  });
+  document.getElementById('inst-no')?.addEventListener('click', () => {
+    try {
+      localStorage.setItem('instalar-cerrado', '1');
+    } catch {
+      /* sin guardar */
+    }
+    document.getElementById('instalar')?.remove();
+  });
+}
+
 // ---------- Pantallas ----------
 
 async function vistaResumen(silencioso) {
@@ -120,6 +167,8 @@ async function vistaResumen(silencioso) {
       <span class="sub">${r.cantidad} comprobantes · ${r.ordenados} ordenados · ${r.revisar} para revisar</span>
       <a class="pill" href="#/ajustes/whatsapp" style="text-decoration:none"><span class="dot ${conectado ? '' : 'off'}"></span>${r.whatsapp === 'compu apagada' ? 'Compu apagada' : 'WhatsApp ' + (conectado ? 'conectado' : esc(r.whatsapp))}</a>
     </header>
+    ${r.actualizacion ? `<div class="aviso-cta"><span><b>Hay una actualización</b><br><small>${esc(r.actualizacion.novedad || 'Mejoras en el programa')}</small></span><button class="btn pri" id="actu">Actualizar</button></div>` : ''}
+    ${bannerInstalar()}
     ${!r.cuentas.length ? `<a class="aviso-cta" href="#/ajustes/cuentas"><span>Cargá tus cuentas (alias, CBU, CUIT) para que los comprobantes se ordenen solos</span><span class="btn pri">Cargar</span></a>` : ''}
     ${!conectado && !['reconectando', 'compu apagada', 'sin conectar la compu'].includes(r.whatsapp) ? `<a class="aviso-cta" href="#/ajustes/whatsapp"><span>Vinculá tu WhatsApp Business para empezar a recibir comprobantes</span><span class="btn pri">Vincular</span></a>` : ''}
     <div class="sec"><h2>Por cuenta</h2><a href="#/cuentas">Ver todas</a></div>
@@ -131,6 +180,21 @@ async function vistaResumen(silencioso) {
       vistaResumen();
     })
   );
+  engancharInstalar();
+  document.getElementById('actu')?.addEventListener('click', async (e) => {
+    const b = e.target;
+    b.disabled = true;
+    b.textContent = 'Actualizando…';
+    try {
+      await postJson('/api/actualizacion/instalar');
+      toast('Actualizando… la app vuelve en unos segundos');
+      setTimeout(() => location.reload(), NUBE ? 4000 : 25000);
+    } catch (err) {
+      toast(err.message);
+      b.disabled = false;
+      b.textContent = 'Actualizar';
+    }
+  });
   auto(vistaResumen);
 }
 
@@ -554,8 +618,18 @@ async function vistaAjustes() {
       ${yo.admin ? '<a href="#/ajustes/actualizacion"><span>Actualizaciones<small>Se actualiza sola desde GitHub</small></span><span aria-hidden="true">›</span></a>' : ''}
       ${yo.admin ? '<a href="#/ajustes/registro"><span>Registro<small>Lo que hizo el programa (para revisar problemas)</small></span><span aria-hidden="true">›</span></a>' : ''}
       ${NUBE ? '' : '<a href="#/ajustes/clave"><span>Cambiar contraseña</span><span aria-hidden="true">›</span></a>'}
+      ${NUBE && !yaInstalada() ? '<button class="item" id="inst"><span>Agregar a la pantalla de inicio<small>Para abrirla con un toque, como una app</small></span><span aria-hidden="true">›</span></button>' : ''}
       <button class="item" id="salir"><span>Cerrar sesión</span><span aria-hidden="true">›</span></button>
     </div>`;
+  document.getElementById('inst')?.addEventListener('click', () => {
+    try {
+      localStorage.removeItem('instalar-cerrado');
+    } catch {
+      /* nada */
+    }
+    if (!esCelu()) return toast('Abrí este link desde el celu para agregarla al inicio');
+    location.hash = '#/';
+  });
   document.getElementById('salir').addEventListener('click', async () => {
     if (NUBE) await api('/api/logout');
     else await fetch('api/logout', { method: 'POST' });
@@ -814,7 +888,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=1';
+          s.src = 'nube-web.js?v=2';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);

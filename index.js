@@ -1362,6 +1362,14 @@ function iniciarServidor() {
         if (p === '/api/yo') {
           return enviarJson(res, 200, { usuario: s.usuario, admin: Boolean(yo.admin), nombre: esp.cfg.nombre || s.usuario, whatsapp: esp.estado, cuentas: esp.cuentasCfg.cuentas.length });
         }
+        if (p === '/api/actualizacion/instalar' && req.method === 'POST') {
+          try {
+            const r = await buscarActualizacion({ instalar: true });
+            return enviarJson(res, 200, { ok: true, instalada: Boolean(r.instalada) });
+          } catch (e) {
+            return enviarJson(res, 500, { error: 'No se pudo actualizar: ' + e.message });
+          }
+        }
         if (p.startsWith('/api/admin/')) {
           if (!yo.admin) return enviarJson(res, 403, { error: 'Solo el administrador' });
           if (p === '/api/admin/claves' && req.method === 'GET') {
@@ -1393,7 +1401,7 @@ function iniciarServidor() {
           }
           if (p === '/api/admin/actualizacion' && req.method === 'POST') {
             try {
-              const r = await buscarActualizacion();
+              const r = await buscarActualizacion({ instalar: true });
               return enviarJson(res, 200, r.hayNueva ? { ok: true, mensaje: 'Había una versión nueva: se instaló y se reinicia en unos segundos.' } : { ok: true, mensaje: 'Ya tenés la última versión.' });
             } catch (e) {
               return enviarJson(res, 500, { error: 'No se pudo actualizar: ' + e.message });
@@ -1484,6 +1492,7 @@ function iniciarServidor() {
             revisarLista: rev.slice(0, 3),
             cuentas: porCuenta,
             whatsapp: esp.estado,
+            actualizacion: estadoActualizacion.hay || null,
           });
         }
         if (p === '/api/cuentas') {
@@ -1646,14 +1655,16 @@ let estadoActualizacion = { version: null, ultimaRevision: null, mensaje: '' };
 const ejecutar = (cmd, args, opts = {}) =>
   new Promise((ok, mal) => execFile(cmd, args, { windowsHide: true, ...opts }, (e, so, se) => (e ? mal(new Error(se || e.message)) : ok(so))));
 
-async function buscarActualizacion({ forzar = false } = {}) {
+async function buscarActualizacion({ forzar = false, instalar = false } = {}) {
   estadoActualizacion.ultimaRevision = new Date().toISOString();
   const actual = (await fsp.readFile(VERSION_PATH, 'utf8').catch(() => '')).trim();
   estadoActualizacion.version = actual ? actual.slice(0, 7) : null;
   const r = await fetch(`https://api.github.com/repos/${CFG.repoGitHub}/commits/main`, { headers: { 'User-Agent': 'comprobantes' } });
   if (!r.ok) throw new Error('GitHub respondió ' + r.status);
-  const ultima = (await r.json()).sha;
+  const info = await r.json();
+  const ultima = info.sha;
   if (!ultima) throw new Error('No pude leer la versión de GitHub');
+  const novedad = String(info.commit?.message || '').split('\n')[0].slice(0, 140);
   if (!actual) {
     // Primera vez: anoto la versión sin reinstalar (ya tiene el código actual)
     await fsp.writeFile(VERSION_PATH, ultima);
@@ -1662,8 +1673,13 @@ async function buscarActualizacion({ forzar = false } = {}) {
   }
   if (actual === ultima && !forzar) {
     estadoActualizacion.mensaje = 'Al día';
+    estadoActualizacion.hay = null;
     return { hayNueva: false };
   }
+  // Hay una nueva: se avisa en la app y se instala solo cuando la usuaria toca "Actualizar"
+  estadoActualizacion.hay = { version: ultima.slice(0, 7), novedad };
+  estadoActualizacion.mensaje = 'Hay una versión nueva';
+  if (!instalar) return { hayNueva: true, instalada: false };
   log.info(`Actualización encontrada (${ultima.slice(0, 7)}). Descargando…`);
   const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'comprobantes-'));
   const tgz = path.join(tmp, 'codigo.tar.gz');
@@ -1697,7 +1713,7 @@ async function buscarActualizacion({ forzar = false } = {}) {
   await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
   log.info(`✅ Actualizado a ${ultima.slice(0, 7)}. Reiniciando…`);
   reiniciarPrograma();
-  return { hayNueva: true };
+  return { hayNueva: true, instalada: true };
 }
 
 function reiniciarPrograma() {
@@ -1849,6 +1865,10 @@ const accionesNube = {
       await vincularWhatsApp(esp, n);
       return {};
     }
+    if (p.tipo === 'actualizar') {
+      const r = await buscarActualizacion({ instalar: true });
+      return { instalada: Boolean(r.instalada) };
+    }
     if (p.tipo === 'desvincular') {
       await desvincularWhatsApp(esp);
       return {};
@@ -1903,7 +1923,7 @@ async function main() {
     throw e;
   }
   await fsp.writeFile(path.join(DATA_DIR, 'programa.pid'), String(process.pid)).catch(() => {});
-  nube.iniciar({ espacios, log, acciones: accionesNube });
+  nube.iniciar({ espacios, log, acciones: accionesNube, extraEstado: () => ({ actualizacion: estadoActualizacion.hay || null }) });
   iniciarActualizador();
 
   // Carga todos los espacios y conecta los WhatsApp que ya estaban vinculados

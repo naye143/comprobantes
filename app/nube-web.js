@@ -241,8 +241,10 @@
         revisarLista: rev.slice(0, 3),
         cuentas: porCuenta,
         whatsapp: estadoWA(),
+        actualizacion: compuPrendida() ? N.estado.actualizacion || null : null,
       };
     }
+    if (p === '/api/actualizacion/instalar') return pedido({ tipo: 'actualizar' }, 240);
     if (p === '/api/cuentas') return { cuentas: N.cuentas };
     if (p === '/api/cuentas/guardar') {
       const limpia = limpiarCuenta(body.cuenta || {}, N.cuentas);
