@@ -917,7 +917,7 @@ const VERSION_APP = '19';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
-    if (v && v !== VERSION_APP && sessionStorage.getItem('recargado') !== v) {
+    if (/^\d+$/.test(v) && v !== VERSION_APP && sessionStorage.getItem('recargado') !== v) {
       sessionStorage.setItem('recargado', v);
       if (window.caches) for (const k of await caches.keys()) await caches.delete(k);
       const regs = (await navigator.serviceWorker?.getRegistrations?.()) || [];
