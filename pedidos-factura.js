@@ -13,7 +13,10 @@ export function configurar(c) {
 }
 
 const DIA = 864e5;
-const RE_FACTURA = /\b(factura|facturar|facturame|facturame|facturá|fact\.?\s?[abc]\b|fc\s?[abc]?\b|comprobante fiscal|cuit|cuil|raz[oó]n social|responsable inscripto|monotribut|consumidor final)/i;
+const RE_FACTURA = /\b(fa?c?t?u+ra|fatura|factur\w*|fact\.?\s?[abc]\b|fc\s?[abc]?\b|fac\s?[abc]\b|comprobante fiscal|cuit|cuil|raz[oó]n social|responsable inscripto|resp\.? insc|monotribut\w*|consumidor final)/i;
+// Mensajes que son solo la letra: "A", "la B", "b porfa"
+const RE_LETRA = /^\s*(la\s+|una\s+)?(fact?\w*\s+)?[abc]\s*[.!]*\s*(porfa|por favor|xfa|gracias|plis|pls)?\s*[.!]*\s*$/i;
+const pareceFactura = (t) => RE_FACTURA.test(t) || RE_CUIT.test(t) || RE_LETRA.test(t);
 const RE_CUIT = /\b(20|23|24|27|30|33|34)[-\s.]?\d{8}[-\s.]?\d\b/;
 const RE_FACTURA_ENVIADA = /(te (mando|paso|env[ií]o) (la )?factura|ah[ií] (va|te va|tenes|tenés) (la )?factura|ya (est[aá] )?facturad|factura (enviada|adjunta))/i;
 const CONDICIONES = ['Responsable Inscripto', 'Monotributo', 'Consumidor Final', 'Exento', 'No especificado'];
@@ -55,7 +58,7 @@ function guardarChats(esp) {
     // solo lo de los últimos 45 días
     const lim = Date.now() - 45 * DIA;
     for (const [jid, c] of Object.entries(f.chats)) {
-      c.msgs = (c.msgs || []).filter((m) => m.ts >= lim).slice(-40);
+      c.msgs = (c.msgs || []).filter((m) => m.ts >= lim).slice(-150);
       if (!c.msgs.length) delete f.chats[jid];
     }
     fsp.writeFile(path.join(esp.dir, 'chatlog.json'), JSON.stringify(f.chats)).catch(() => {});
@@ -158,7 +161,7 @@ export function anotar(esp, msg, contenido, ts) {
   if (msg.key.fromMe) {
     // El local mandó un PDF o dijo "te mando la factura": el pendiente de ese chat queda como hecho
     if (tipo === 'pdf' || RE_FACTURA_ENVIADA.test(texto)) marcarHechaPorChat(esp, jid);
-  } else if (RE_FACTURA.test(texto) || RE_CUIT.test(texto)) {
+  } else if (pareceFactura(texto)) {
     disparar(esp, jid);
   }
 }
@@ -172,7 +175,7 @@ export async function anotarFoto(esp, jid, buffer, msgId) {
     const nombre = `${Date.now()}_${String(msgId || '').replace(/[^\w-]/g, '').slice(0, 30)}.jpg`;
     await fsp.writeFile(path.join(dirFotos(esp), nombre), chica);
     const c = (cargar(esp).chats[jid] ||= { msgs: [] });
-    c.fotos = [...(c.fotos || []), { archivo: nombre, ts: Date.now() }].slice(-3);
+    c.fotos = [...(c.fotos || []), { archivo: nombre, ts: Date.now() }].slice(-8);
     guardarChats(esp);
   } catch {
     /* no se pudo achicar: no importa */
@@ -231,8 +234,9 @@ const HERRAMIENTA = {
 
 const INSTRUCCIONES = `Sos un asistente administrativo de un negocio mayorista de ropa en Argentina.
 Te paso mensajes de un chat de WhatsApp entre el LOCAL y un CLIENTE y, a veces, fotos numeradas que mandó el cliente.
-Algunos clientes piden factura mandando la foto del ticket junto con su CUIT o datos fiscales. Pero una foto de remito o ticket SOLA no es un pedido de factura.
-1. pidio_factura: true SOLO si el cliente pide factura (A, B o C) con palabras ("factura", "facturame", "me hacés la A", etc.) o manda sus datos fiscales para facturar (CUIT/CUIL junto con razón social o condición de IVA). NO cuenta y es false: una foto de remito, ticket, boleta, nota de pedido o presupuesto SOLA (sin que pida factura ni mande datos fiscales); comprobantes de transferencia o de pago; fotos de prendas o catálogo; saludos; consultas de precio o stock; un número suelto que puede ser DNI o teléfono. Ante la duda, false.
+Muchos clientes piden factura SIN decirlo bien: mandan solo la foto del ticket o la boleta de compra del local, o escriben solo la letra ("A", "B", "la A porfa"), o escriben mal ("fatura", "factu", "fc b"), o mandan solo el CUIT (con o sin guiones, ej 20345678901).
+Leé TODO lo que se habló ese día. Si parece que el cliente está recordando o reclamando una factura ("y la factura?", "la A que te pedí"), mirá también los días anteriores para encontrar el ticket, el monto y los datos.
+1. pidio_factura: true si el cliente quiere factura. Cuenta: foto de un TICKET o BOLETA de compra del local (aunque no diga nada); pedirla con palabras aunque estén mal escritas; escribir solo la letra A, B o C; mandar un CUIT/CUIL (11 dígitos, con o sin guiones), razón social o condición de IVA. NO cuenta: un REMITO, una nota de pedido o un presupuesto solos (sin ticket, sin letra, sin CUIT ni pedido con palabras); comprobantes de transferencia o de pago solos; fotos de prendas o catálogo; saludos; consultas de precio o stock; un número que claramente es un DNI (7-8 dígitos), un teléfono o un número de pedido.
 2. cliente_nombre_o_razon_social: nombre o razón social para la factura. Si no aparece, "".
 3. cuit: formato XX-XXXXXXXX-X si podés armarlo (11 dígitos), del texto o de la foto. Si no, "".
 4. condicion_iva: una de la lista. Si pide "factura A" suele ser Responsable Inscripto.
@@ -251,17 +255,24 @@ async function analizarChat(esp, jid) {
   const c = f.chats[jid];
   if (!c || !c.msgs?.length) return 'nada';
   // Si ya hay un pedido pendiente de este chat en los últimos 30 min, se actualiza ese
-  const msgs = c.msgs.slice(-15);
-  const lineas = msgs.map((m) => `[${fechaCorta(m.ts)}] ${m.local ? 'LOCAL' : 'CLIENTE'}: ${m.tipo ? `(${m.tipo}) ` : ''}${m.texto || ''}`.trim());
+  // Todo lo del día del último mensaje, y además lo de los días anteriores (hasta 10 días) por si el cliente "recuerda" un pedido viejo
+  const ultimo = c.msgs[c.msgs.length - 1].ts;
+  const iniDia = new Date(ultimo);
+  iniDia.setHours(0, 0, 0, 0);
+  const linea = (m) => `[${fechaCorta(m.ts)}] ${m.local ? 'LOCAL' : 'CLIENTE'}: ${m.tipo ? `(${m.tipo}) ` : ''}${m.texto || ''}`.trim();
+  const deHoy = c.msgs.filter((m) => m.ts >= iniDia.getTime()).slice(-80);
+  const antes = c.msgs.filter((m) => m.ts < iniDia.getTime() && m.ts >= iniDia.getTime() - 10 * DIA).slice(-50);
+  const lineas = deHoy.map(linea);
+  const lineasAntes = antes.map(linea);
   const fotos = [];
   for (const ft of c.fotos || []) {
-    if (Date.now() - ft.ts > 2 * DIA) continue;
+    if (ft.ts < iniDia.getTime() - 10 * DIA) continue;
     const b = await fsp.readFile(path.join(dirFotos(esp), ft.archivo)).catch(() => null);
-    if (b) fotos.push({ archivo: ft.archivo, b });
+    if (b) fotos.push({ archivo: ft.archivo, b, ts: ft.ts });
   }
-  const contenido = [{ type: 'text', text: `${INSTRUCCIONES}\n\nTeléfono del chat: ${c.telefono || jid.split('@')[0]}\n\n--- MENSAJES (del más viejo al más nuevo) ---\n${lineas.join('\n')}` }];
+  const contenido = [{ type: 'text', text: `${INSTRUCCIONES}\n\nTeléfono del chat: ${c.telefono || jid.split('@')[0]}\n\n${lineasAntes.length ? `--- DÍAS ANTERIORES (solo para contexto: si el cliente hoy recuerda o reclama una factura, buscá acá el ticket, el monto o los datos) ---\n${lineasAntes.join('\n')}\n\n` : ''}--- MENSAJES DE ESE DÍA (del más viejo al más nuevo) ---\n${lineas.join('\n')}` }];
   fotos.forEach((ft, i) => {
-    contenido.push({ type: 'text', text: `Foto ${i + 1}:` });
+    contenido.push({ type: 'text', text: `Foto ${i + 1} (mandada el ${fechaCorta(ft.ts)}):` });
     contenido.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: ft.b.toString('base64') } });
   });
   const res = await ctx.claude().messages.create({
@@ -327,7 +338,8 @@ export async function revisarMes(esp) {
   let n = 0;
   for (const [jid, c] of Object.entries(f.chats)) {
     const delMes = (c.msgs || []).filter((m) => m.ts >= ini.getTime());
-    if (!delMes.some((m) => !m.local && (RE_FACTURA.test(m.texto || '') || RE_CUIT.test(m.texto || '')))) continue;
+    const fotoDelMes = (c.fotos || []).some((ft) => ft.ts >= ini.getTime());
+    if (!fotoDelMes && !delMes.some((m) => !m.local && pareceFactura(m.texto || ''))) continue;
     if (f.datos.facturas.some((x) => x.chat_id === jid && String(x.creado_en) >= ini.toISOString())) continue;
     await analizarChat(esp, jid).catch(() => {});
     n++;
