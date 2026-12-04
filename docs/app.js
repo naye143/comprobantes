@@ -160,6 +160,7 @@ function engancharFacturas(alCambiar) {
 }
 async function vistaFacturas(estado, silencioso) {
   marcarTab('facturas');
+  if (!st.yo?.modulos?.facturas) return vistaPro();
   const r = await api('/api/facturas');
   const todos = r.items || [];
   const pend = todos.filter((f) => f.estado === 'pendiente');
@@ -213,8 +214,26 @@ async function vistaFacturas(estado, silencioso) {
   engancharFacturas(() => vistaFacturas(estado));
   auto((s) => vistaFacturas(estado, s));
 }
+function vistaPro() {
+  marcarTab('facturas');
+  clearInterval(st.timer);
+  $app.innerHTML = `<div class="plan-pro">
+    <span class="pro" style="font-size:12px;margin:0">PLAN PRO</span>
+    <h1>Pedidos de factura automáticos</h1>
+    <p style="color:var(--tx2);margin:0">La app lee tu WhatsApp y te arma la lista de clientes que te pidieron factura, con todo listo para hacerla.</p>
+    <ul>
+      <li>Detecta quién pide factura, aunque solo manden el ticket, la letra o el CUIT</li>
+      <li>Junta nombre, CUIT, condición de IVA y monto</li>
+      <li>Te avisa si el CUIT está mal escrito</li>
+      <li>Marca solo las que ya facturaste</li>
+      <li>Aprende de tus correcciones</li>
+    </ul>
+    <p style="font-weight:600;margin:0">¿Lo querés? Pedile a quien te dio la app que te active el plan Pro.</p>
+  </div>`;
+}
 async function vistaFactura(id) {
   marcarTab('facturas');
+  if (!st.yo?.modulos?.facturas) return vistaPro();
   clearInterval(st.timer);
   const f = ((await api('/api/facturas')).items || []).find((x) => x.id === id);
   if (!f) {
@@ -1143,7 +1162,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '27';
+const VERSION_APP = '28';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1167,7 +1186,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=27';
+          s.src = 'nube-web.js?v=28';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
@@ -1177,7 +1196,9 @@ async function router() {
     }
     if (!st.yo) st.yo = await api('/api/yo').catch(() => null);
     const navF = document.getElementById('nav-fact');
-    if (navF) navF.hidden = !st.yo?.modulos?.facturas;
+    if (navF) navF.hidden = false;
+    const proF = document.getElementById('pro-f');
+    if (proF) proF.hidden = Boolean(st.yo?.modulos?.facturas);
     if (h === '/') await vistaResumen();
     else if (h === '/facturas' || h === '/facturas/hechas') await vistaFacturas(h === '/facturas/hechas' ? 'facturada' : 'pendiente');
     else if (h.startsWith('/f/')) await vistaFactura(decodeURIComponent(h.slice(3)));
@@ -1213,7 +1234,6 @@ async function chequearWA() {
     el = document.createElement('a');
     el.id = 'alerta-wa';
     el.href = '#/ajustes/whatsapp';
-    el.style.cssText = 'display:none;position:sticky;top:0;z-index:50;background:#b3261e;color:#fff;padding:12px 16px;font-weight:600;text-decoration:none;line-height:1.35';
     $app.parentNode.insertBefore(el, $app);
   }
   const yo = await api('/api/yo').catch(() => null);
@@ -1224,12 +1244,32 @@ async function chequearWA() {
   alertaWA.desde[e] ||= ahora;
   const hace = ahora - alertaWA.desde[e];
   let txt = '';
-  if (e === 'sin vincular' || e === 'esperando vinculación') txt = '⚠️ WhatsApp está DESCONECTADO: no están entrando comprobantes ni pedidos de factura. Tocá acá para volver a vincularlo.';
-  else if ((e === 'reconectando' || e === 'conectando') && hace > 3 * 60 * 1000) txt = '⚠️ WhatsApp no se puede conectar hace unos minutos. Fijate que el celu de Nayes tenga internet. Tocá acá para ver.';
-  else if (e === 'compu apagada') txt = '⚠️ El programa no responde: no están entrando comprobantes nuevos. Si en unos minutos sigue así, avisá para revisarlo.';
-  el.style.display = txt ? 'block' : 'none';
-  el.textContent = txt;
-  document.title = (txt ? '⚠️ ' : '') + document.title.replace(/^⚠️ /, '');
+  if (e === 'sin vincular' || e === 'esperando vinculación') txt = 'WhatsApp desconectado: no están entrando comprobantes. Tocá para vincularlo.';
+  else if ((e === 'reconectando' || e === 'conectando') && hace > 3 * 60 * 1000) txt = 'WhatsApp no se puede conectar. Fijate que el celu tenga internet.';
+  else if (e === 'compu apagada') txt = 'El programa no responde: no están entrando comprobantes nuevos.';
+  let cerrado = '';
+  try {
+    cerrado = sessionStorage.getItem('alerta-cerrada') || '';
+  } catch {
+    /* sin guardar */
+  }
+  if (!txt || cerrado === e) {
+    el.style.display = 'none';
+  } else {
+    el.style.display = 'flex';
+    el.innerHTML = `<span>${esc(txt)}</span><button class="x" aria-label="Cerrar aviso">×</button>`;
+    el.querySelector('.x').addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      try {
+        sessionStorage.setItem('alerta-cerrada', e);
+      } catch {
+        /* sin guardar */
+      }
+      el.style.display = 'none';
+    });
+  }
+  document.title = document.title.replace(/^⚠️ /, '');
 }
 setInterval(() => chequearWA().catch(() => {}), 30000);
 setTimeout(() => chequearWA().catch(() => {}), 4000);
