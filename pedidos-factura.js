@@ -19,6 +19,9 @@ const RE_LETRA = /^\s*(la\s+|una\s+)?(fact?\w*\s+)?[abc]\s*[.!]*\s*(porfa|por fa
 const pareceFactura = (t) => RE_FACTURA.test(t) || RE_CUIT.test(t) || RE_LETRA.test(t);
 const RE_CUIT = /\b(20|23|24|27|30|33|34)[-\s.]?\d{8}[-\s.]?\d\b/;
 const RE_FACTURA_ENVIADA = /(te (mando|paso|env[ií]o) (la )?factura|ah[ií] (va|te va|tenes|tenés) (la )?factura|ya (est[aá] )?facturad|factura (enviada|adjunta))/i;
+// Un PDF que manda el local cuenta como factura solo si su nombre lo parece (no presupuestos, remitos, listas…)
+// Las facturas de ARCA/AFIP suelen llamarse CUIT_tipo_puntoDeVenta_numero (ej 20940100055_001_00003_00001906.pdf)
+const pdfEsFactura = (nombre) => !/presupuesto|remito|pedido|cat[aá]logo|lista|precio|cotiz/i.test(nombre) && (/factura|\bfc\b|\bfact\b/i.test(nombre) || /\d{11}_\d{3}_\d{5}_\d{8}/.test(nombre));
 const CONDICIONES = ['Responsable Inscripto', 'Monotributo', 'Consumidor Final', 'Exento', 'No especificado'];
 
 // ---------- Datos de cada usuario ----------
@@ -160,7 +163,7 @@ export function anotar(esp, msg, contenido, ts) {
   if (!reciente) return;
   if (msg.key.fromMe) {
     // El local mandó un PDF o dijo "te mando la factura": el pendiente de ese chat queda como hecho
-    if (tipo === 'pdf' || RE_FACTURA_ENVIADA.test(texto)) marcarHechaPorChat(esp, jid);
+    if ((tipo === 'pdf' && pdfEsFactura(texto)) || RE_FACTURA_ENVIADA.test(texto)) marcarHechaPorChat(esp, jid);
   } else if (pareceFactura(texto)) {
     disparar(esp, jid);
   }
@@ -243,7 +246,7 @@ Leé TODO lo que se habló ese día. Si parece que el cliente está recordando o
 5. detalle_boleta: resumen breve (máx. 200 caracteres) del ticket: productos, cantidades, fecha, número. Si no hay ticket, lo que dice el chat de la compra.
 6. monto_total: total del ticket tal como figura (ej "45.800,00"). Si no hay, "".
 7. telefono: el teléfono del chat que te paso, salvo que el cliente indique otro.
-8. ya_facturada: true si DESPUÉS del pedido el LOCAL ya mandó la factura (un PDF, una imagen de factura electrónica, o "te mando la factura"). Si no, false.
+8. ya_facturada: true si DESPUÉS del pedido el LOCAL ya mandó la factura (un PDF de factura electrónica, una imagen de factura, o "te mando la factura"). Un PRESUPUESTO, remito, lista de precios o cuenta de calculadora NO es la factura. Si no estás segura, false.
 9. imagen_boleta: número de la foto que es el ticket/boleta (1, 2, 3...). Si ninguna, 0.
 10. es_seguro: true si estás segura de pidio_factura; false si hay dudas (foto borrosa, número que podría ser DNI o teléfono, CUIT sin contexto, mensaje ambiguo).
 11. motivo_duda: si es_seguro es false, la duda en una frase corta y simple. Si no, "".
