@@ -1457,7 +1457,7 @@ function iniciarServidor() {
             const lista = await Promise.all(
               usuarios.map(async (u) => {
                 const e = await obtenerEspacio(u.espacio);
-                return { usuario: u.usuario, nombre: e.cfg.nombre || u.usuario, admin: Boolean(u.admin), whatsapp: e.estado, yo: u.usuario === s.usuario };
+                return { usuario: u.usuario, nombre: e.cfg.nombre || u.usuario, admin: Boolean(u.admin), whatsapp: e.estado, yo: u.usuario === s.usuario, facturas: tieneFacturas(e) };
               })
             );
             return enviarJson(res, 200, { usuarios: lista });
@@ -1489,6 +1489,15 @@ function iniciarServidor() {
             for (const [t, x] of Object.entries(sesiones)) if (x.usuario === usuario) delete sesiones[t];
             await guardarSesiones();
             return enviarJson(res, 200, { ok: true }); // sus datos quedan guardados en data/espacios por si acaso
+          }
+          if (p === '/api/usuarios/facturas' && req.method === 'POST') {
+            const { usuario, activar } = await leerCuerpo(req);
+            const u = usuarios.find((x) => x.usuario === usuario);
+            if (!u) return enviarJson(res, 404, { error: 'No existe' });
+            const e = await obtenerEspacio(u.espacio);
+            e.cfg.modulos = { ...(e.cfg.modulos || {}), facturas: Boolean(activar) };
+            await e.guardarConfig();
+            return enviarJson(res, 200, { ok: true });
           }
           if (p === '/api/usuarios/clave' && req.method === 'POST') {
             const { usuario, clave } = await leerCuerpo(req);

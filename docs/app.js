@@ -729,7 +729,7 @@ async function vistaUsuarios() {
       .map(
         (u) => `<div class="acc"><div class="ini">${esc(iniciales(u.nombre))}</div>
         <div class="acc-b"><b>${esc(u.nombre)}${u.yo ? ' (vos)' : ''}</b><small>${esc(u.usuario)} · WhatsApp: ${esc(u.whatsapp)}</small></div>
-        ${u.yo ? '' : `<div style="display:flex;flex-direction:column;gap:6px"><button class="btn" data-clave="${esc(u.usuario)}">Clave</button><button class="btn peligro" data-borrar="${esc(u.usuario)}">Borrar</button></div>`}</div>`
+        ${u.yo ? '' : `<div style="display:flex;flex-direction:column;gap:6px"><button class="btn" data-fact="${esc(u.usuario)}" data-on="${u.facturas ? '1' : ''}">Facturas: ${u.facturas ? 'Sí' : 'No'}</button><button class="btn" data-clave="${esc(u.usuario)}">Clave</button><button class="btn peligro" data-borrar="${esc(u.usuario)}">Borrar</button></div>`}</div>`
       )
       .join('')}</div>
     <form class="form" id="fu"><h2 style="font-size:17px">Crear usuario</h2>
@@ -754,6 +754,17 @@ async function vistaUsuarios() {
       try {
         await postJson('/api/usuarios/borrar', { usuario: b.dataset.borrar });
         toast('Usuario borrado');
+        vistaUsuarios();
+      } catch (err) {
+        toast(err.message);
+      }
+    })
+  );
+  $app.querySelectorAll('[data-fact]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      try {
+        await postJson('/api/usuarios/facturas', { usuario: b.dataset.fact, activar: !b.dataset.on });
+        toast(b.dataset.on ? 'Facturas desactivada' : 'Facturas activada');
         vistaUsuarios();
       } catch (err) {
         toast(err.message);
@@ -1119,7 +1130,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '23';
+const VERSION_APP = '24';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1143,7 +1154,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=23';
+          s.src = 'nube-web.js?v=24';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
