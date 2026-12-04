@@ -1218,7 +1218,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '34';
+const VERSION_APP = '35';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1305,13 +1305,28 @@ async function chequearWA() {
   if (e === 'sin vincular' || e === 'esperando vinculación') txt = 'WhatsApp desconectado: no están entrando comprobantes. Tocá para vincularlo.';
   else if ((e === 'reconectando' || e === 'conectando') && hace > 3 * 60 * 1000) txt = 'WhatsApp no se puede conectar. Fijate que el celu tenga internet.';
   else if (e === 'compu apagada') txt = 'El programa no responde: no están entrando comprobantes nuevos.';
+  let clave = e;
+  const u = yo.usoNube;
+  if (u && e === 'compu apagada' && u.escrituras >= 0.9 * (u.limiteEscrituras || 20000)) {
+    txt = 'Se usó todo lo gratis de Firebase de hoy: los comprobantes nuevos se ven en la app a partir de las 5 am.';
+    clave = 'fb-agotado-' + u.dia;
+  } else if (!txt && u) {
+    const pct = Math.round((u.escrituras / (u.limiteEscrituras || 20000)) * 100);
+    if (u.agotado) {
+      txt = 'Se usó todo lo gratis de Firebase de hoy: los comprobantes nuevos se ven en la app a partir de las 5 am.';
+      clave = 'fb-agotado-' + u.dia;
+    } else if (pct >= 70) {
+      txt = `Firebase: ya se usó el ${pct}% de lo gratis de hoy (${u.escrituras.toLocaleString('es-AR')} de ${(u.limiteEscrituras || 20000).toLocaleString('es-AR')}). Se renueva a las 5 am.`;
+      clave = 'fb-' + (pct >= 90 ? 90 : 70) + '-' + u.dia;
+    }
+  }
   let cerrado = '';
   try {
     cerrado = sessionStorage.getItem('alerta-cerrada') || '';
   } catch {
     /* sin guardar */
   }
-  if (!txt || cerrado === e) {
+  if (!txt || cerrado === clave) {
     el.style.display = 'none';
   } else {
     el.style.display = 'flex';
@@ -1320,7 +1335,7 @@ async function chequearWA() {
       ev.preventDefault();
       ev.stopPropagation();
       try {
-        sessionStorage.setItem('alerta-cerrada', e);
+        sessionStorage.setItem('alerta-cerrada', clave);
       } catch {
         /* sin guardar */
       }

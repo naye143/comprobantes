@@ -277,7 +277,7 @@
       return { ok: true };
     }
     if (p === '/api/facturas/revisar') return pedido({ tipo: 'factura_revisar' }, 60);
-    if (p === '/api/yo') return { modulos: (N.estado && N.estado.modulos) || { facturas: N.facturas.length > 0 }, usuario: N.usuario, nombre: N.usuario, admin: false, whatsapp: estadoWA(), cuentas: N.cuentas.length, nube: true, compu: compuPrendida(), compuNombre: N.estado?.compu || null };
+    if (p === '/api/yo') return { modulos: (N.estado && N.estado.modulos) || { facturas: N.facturas.length > 0 }, usuario: N.usuario, nombre: N.usuario, admin: false, whatsapp: estadoWA(), cuentas: N.cuentas.length, nube: true, compu: compuPrendida(), compuNombre: N.estado?.compu || null, usoNube: N.estado?.usoNube || null };
     if (p === '/api/logout') {
       desuscribir.forEach((f) => f());
       await auth.signOut();
