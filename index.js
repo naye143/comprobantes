@@ -225,7 +225,7 @@ class Espacio {
     if (!r || !r.hash) return;
     if (r.tipo === 'reasignar') {
       const c = this.comprobantes.get(r.hash);
-      if (c) Object.assign(c, { destino: r.destino, motivo: null, reasignado: true });
+      if (c) Object.assign(c, { destino: r.destino, motivo: r.destino === 'descartados' ? c.motivo : null, reasignado: true });
       return;
     }
     this.comprobantes.set(r.hash, r);
@@ -245,6 +245,7 @@ class Espacio {
     this.cfg.cuentasActualizado = desdeNube || Date.now();
     await this.guardarConfig();
     if (!desdeNube) nube.subirCuentas(this).catch((e) => log.warn(`[${this.id}] Nube: no se pudieron subir las cuentas (${e.message})`));
+    reclasificar(this).catch((e) => log.warn(`[${this.id}] Reclasificar: ${e.message}`));
   }
   guardarConfig() {
     return escribirJson(this.configPath, this.cfg);
@@ -472,6 +473,7 @@ function compararConCuenta(cuenta, receptor) {
   return { fuerte, debil, coincidencias };
 }
 
+const DESCARTADOS = { id: 'descartados', nombre: 'Descartadas (no son comprobantes)' };
 function decidirDestino(datos, cuentasCfg) {
   const desconocido = (motivo) => ({ cuenta: cuentasCfg.desconocido, esDesconocido: true, motivo, coincidencias: [] });
 
@@ -620,6 +622,10 @@ async function procesarArchivo({ esp, buffer, mime, nombreOriginal, remitente })
     try {
       ({ datos, uso } = await analizarConClaude(prep.bloque, esp));
       decision = decidirDestino(datos, cuentasCfg);
+      // Fotos que no son comprobantes (productos, tickets, remitos…): no se muestran, quedan en "Descartadas"
+      if (datos && datos.es_comprobante_valido === false) {
+        decision = { cuenta: DESCARTADOS, esDesconocido: true, descartado: true, motivo: datos.motivo_duda || 'No es un comprobante de pago', coincidencias: [] };
+      }
     } catch (e) {
       log.error(`[${esp.id}] Error analizando con Claude: ${e.message}`);
       decision = { cuenta: cuentasCfg.desconocido, esDesconocido: true, motivo: 'Error al analizar: ' + e.message, coincidencias: [] };
@@ -1123,12 +1129,14 @@ function enPeriodo(ts, periodo) {
 function aVista(c, esp) {
   const d = c.datos || {};
   const cuenta = esp.cuentasCfg.cuentas.find((x) => x.id === c.destino);
+  const descartado = c.destino === 'descartados';
   return {
     hash: c.hash,
     ts: c.ts,
     cuenta_id: c.destino,
-    cuenta: cuenta ? cuenta.nombre : 'Desconocido / Revisar',
-    revisar: !cuenta,
+    cuenta: cuenta ? cuenta.nombre : descartado ? DESCARTADOS.nombre : 'Desconocido / Revisar',
+    revisar: !cuenta && !descartado,
+    descartado,
     motivo: cuenta ? null : c.motivo || (c.destino !== 'desconocidos' ? 'La cuenta ya no existe' : 'Revisar'),
     aviso: c.aviso || null,
     duplicado: c.duplicado || null,
@@ -1148,7 +1156,8 @@ function listar(esp, { periodo = 'todo', cuenta = null } = {}) {
   return [...esp.comprobantes.values()]
     .filter((c) => enPeriodo(c.ts, periodo))
     .map((c) => aVista(c, esp))
-    .filter((v) => !cuenta || (cuenta === 'revisar' ? v.revisar : v.cuenta_id === cuenta))
+    .filter((v) => (cuenta === 'descartados' ? v.descartado : !v.descartado))
+    .filter((v) => !cuenta || cuenta === 'descartados' || (cuenta === 'revisar' ? v.revisar : v.cuenta_id === cuenta))
     .sort((a, b) => (a.ts < b.ts ? 1 : -1));
 }
 
@@ -1480,7 +1489,7 @@ function iniciarServidor() {
         if (p === '/api/asignar' && req.method === 'POST') {
           const { hash, cuenta } = await leerCuerpo(req);
           const c = esp.comprobantes.get(String(hash || ''));
-          const valida = cuenta === 'desconocidos' || esp.cuentasCfg.cuentas.some((x) => x.id === cuenta);
+          const valida = ['desconocidos', 'descartados'].includes(cuenta) || esp.cuentasCfg.cuentas.some((x) => x.id === cuenta);
           if (!c || !valida) return enviarJson(res, 400, { error: 'Datos inválidos' });
           await esp.registrar({ tipo: 'reasignar', hash: c.hash, destino: cuenta });
           return enviarJson(res, 200, { ok: true });
@@ -1751,7 +1760,7 @@ const accionesNube = {
     }
     if (p.tipo === 'asignar') {
       const c = esp.comprobantes.get(String(p.hash || ''));
-      const valida = p.cuenta === 'desconocidos' || esp.cuentasCfg.cuentas.some((x) => x.id === p.cuenta);
+      const valida = ['desconocidos', 'descartados'].includes(p.cuenta) || esp.cuentasCfg.cuentas.some((x) => x.id === p.cuenta);
       if (!c || !valida) throw new Error('Datos inválidos');
       await esp.registrar({ tipo: 'reasignar', hash: c.hash, destino: p.cuenta });
       return {};
@@ -1776,6 +1785,40 @@ const accionesNube = {
 };
 
 // Telegram ya no se usa: borra los archivos y datos que quedaban de eso (una sola vez, sin tocar nada más)
+// Cuando se carga o cambia una cuenta, los de "Revisar" que ahora coinciden se ordenan solos (sin gastar Claude)
+async function reclasificar(esp) {
+  let n = 0;
+  for (const c of [...esp.comprobantes.values()]) {
+    if (c.destino !== 'desconocidos' || c.reasignado || !c.datos || c.datos.es_comprobante_valido === false) continue;
+    const d = decidirDestino(c.datos, esp.cuentasCfg);
+    if (!d.esDesconocido && d.cuenta?.id) {
+      await esp.registrar({ tipo: 'reasignar', hash: c.hash, destino: d.cuenta.id });
+      n++;
+    }
+  }
+  if (n) log.info(`[${esp.id}] ${n} comprobante(s) de "Revisar" se ordenaron solos con las cuentas nuevas`);
+  return n;
+}
+
+// Lo que ya estaba en "Revisar" y Claude dijo que no es un comprobante pasa a "Descartadas" (una sola vez)
+async function descartarViejos() {
+  for (const id of await fsp.readdir(CFG.espaciosDir).catch(() => [])) {
+    if (!ID_OK.test(id)) continue;
+    const esp = await obtenerEspacio(id);
+    if (esp.cfg.descartesHechos) continue;
+    let n = 0;
+    for (const c of esp.comprobantes.values()) {
+      if (c.destino === 'desconocidos' && !c.reasignado && c.datos && c.datos.es_comprobante_valido === false) {
+        await esp.registrar({ tipo: 'reasignar', hash: c.hash, destino: 'descartados' });
+        n++;
+      }
+    }
+    esp.cfg.descartesHechos = true;
+    await esp.guardarConfig();
+    if (n) log.info(`[${id}] ${n} foto(s) que no eran comprobantes pasaron a "Descartadas"`);
+  }
+}
+
 // La ventana de la app en la compu ahora es grande (antes era tamaño celu): rehace el ícono una vez
 async function agrandarAtajo() {
   if (process.platform !== 'win32') return;
@@ -1818,6 +1861,11 @@ async function main() {
   await migrarDatosViejos();
   await limpiarTelegram().catch((e) => log.warn('Limpieza de Telegram: ' + e.message));
   agrandarAtajo().catch(() => {});
+  descartarViejos()
+    .then(async () => {
+      for (const id of await fsp.readdir(CFG.espaciosDir).catch(() => [])) if (ID_OK.test(id)) await reclasificar(await obtenerEspacio(id));
+    })
+    .catch((e) => log.warn('Descartar/reclasificar: ' + e.message));
 
   if (args.includes('--crear-usuario')) return crearUsuario();
 

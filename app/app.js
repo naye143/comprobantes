@@ -260,20 +260,23 @@ function engancharCompartir(items) {
 
 async function vistaLista(cuentaId, silencioso) {
   const esRev = cuentaId === 'revisar';
-  marcarTab(esRev ? 'revisar' : 'cuentas');
+  const esDesc = cuentaId === 'descartados';
+  marcarTab(esRev || esDesc ? 'revisar' : 'cuentas');
   if (!st.cuentas.length) st.cuentas = (await api('/api/cuentas')).cuentas;
-  const nombre = esRev ? 'Para revisar' : st.cuentas.find((c) => c.id === cuentaId)?.nombre || 'Cuenta';
-  const periodo = esRev ? 'todo' : st.periodo;
+  const nombre = esRev ? 'Para revisar' : esDesc ? 'Descartadas' : st.cuentas.find((c) => c.id === cuentaId)?.nombre || 'Cuenta';
+  const periodo = esRev || esDesc ? 'todo' : st.periodo;
   if (!silencioso) $app.innerHTML = `<div class="top"><a class="icon-btn" href="#/" aria-label="Volver">${ICON.back}</a><h1>${esc(nombre)}</h1></div><div class="skel"></div><div class="skel"></div>`;
   const { items } = await api(`/api/comprobantes?cuenta=${encodeURIComponent(cuentaId)}&periodo=${periodo}`);
   const total = items.reduce((s, i) => s + (i.monto || 0), 0);
   $app.innerHTML = `
     <div class="top"><a class="icon-btn" href="#/" aria-label="Volver">${ICON.back}</a><h1>${esc(nombre)}</h1></div>
-    ${esRev ? '' : `<div class="chips" role="group" aria-label="Período">${['hoy', 'semana', 'mes', '30d', 'todo']
+    ${esRev || esDesc ? '' : `<div class="chips" role="group" aria-label="Período">${['hoy', 'semana', 'mes', '30d', 'todo']
       .map((p) => `<button class="chip" data-p="${p}" aria-pressed="${p === st.periodo}">${PERIODOS[p]}</button>`)
       .join('')}</div>`}
-    <p class="resumen-lista">${items.length} comprobante${items.length === 1 ? '' : 's'}${esRev ? '' : ' · ' + plata(total)}</p>
-    <div class="list">${items.map(tarjeta).join('') || `<p class="empty">${esRev ? '✓ No hay nada para revisar.' : 'No hay comprobantes en este período.'}</p>`}</div>`;
+    <p class="resumen-lista">${items.length} ${esDesc ? 'archivo' : 'comprobante'}${items.length === 1 ? '' : 's'}${esRev || esDesc ? '' : ' · ' + plata(total)}</p>
+    ${esDesc ? '<p class="resumen-lista">Fotos y archivos que no son comprobantes de pago (productos, tickets, remitos…). Si alguno sí era, abrilo y asignale la cuenta.</p>' : ''}
+    <div class="list">${items.map(tarjeta).join('') || `<p class="empty">${esRev ? '✓ No hay nada para revisar.' : esDesc ? 'No hay nada descartado.' : 'No hay comprobantes en este período.'}</p>`}</div>
+    ${esRev ? '<p style="text-align:center;padding:0 16px 24px"><a href="#/c/descartados" style="font-size:14px;font-weight:600">Ver fotos descartadas (no eran comprobantes)</a></p>' : ''}`;
   $app.querySelectorAll('.chip').forEach((b) =>
     b.addEventListener('click', () => {
       st.periodo = b.dataset.p;
@@ -315,7 +318,7 @@ async function vistaDetalle(hash) {
   clearInterval(st.timer);
   if (!st.cuentas.length) st.cuentas = (await api('/api/cuentas')).cuentas;
   const i = await api('/api/comprobante?h=' + encodeURIComponent(hash));
-  marcarTab(i.revisar ? 'revisar' : 'cuentas');
+  marcarTab(i.revisar || i.descartado ? 'revisar' : 'cuentas');
   const fila = (k, v) => (v ? `<div class="dato"><span>${k}</span><span>${esc(v)}</span></div>` : '');
   const linea = (o) => (o ? [o.titular, o.banco_o_billetera, o.alias, o.cbu_cvu, o.cuit_cuil].filter(Boolean).join(' · ') : '');
   const esPdf = i.mime === 'application/pdf';
@@ -324,7 +327,7 @@ async function vistaDetalle(hash) {
     : esPdf
       ? `<iframe ${srcArch(i.hash)} title="Comprobante PDF"></iframe>`
       : `<img ${srcArch(i.hash)} alt="Comprobante de ${esc(plata(i.monto, i.moneda))}">`;
-  const opciones = [`<option value="desconocidos"${i.revisar ? ' selected' : ''}>Desconocido / Revisar</option>`]
+  const opciones = [`<option value="desconocidos"${i.revisar ? ' selected' : ''}>Desconocido / Revisar</option>`, `<option value="descartados"${i.descartado ? ' selected' : ''}>No es un comprobante (descartar)</option>`]
     .concat(st.cuentas.map((c) => `<option value="${esc(c.id)}"${c.id === i.cuenta_id ? ' selected' : ''}>${esc(c.nombre)}</option>`))
     .join('');
   $app.innerHTML = `
@@ -332,7 +335,7 @@ async function vistaDetalle(hash) {
     <div class="det"><div class="det-izq">
     ${i.tiene_archivo ? `<div class="bar-acts"><button class="btn pri big" id="sh">${ICON.share}Compartir</button>
       <a class="btn big" ${NUBE ? `href="#" data-arch="${i.hash}"` : `href="api/archivo?h=${i.hash}"`} download="comprobante_${i.hash.slice(0, 6)}.${esPdf ? 'pdf' : 'jpg'}">${ICON.down}Descargar</a></div>` : ''}
-    <div class="asig"><label for="cta">${i.revisar ? 'Asignar a una cuenta' : 'Cuenta'}</label>
+    <div class="asig"><label for="cta">${i.revisar || i.descartado ? 'Asignar a una cuenta' : 'Cuenta'}</label>
       <select id="cta">${opciones}</select></div>
     ${i.revisar && i.motivo ? `<div class="warn" style="margin-top:12px">${esc(i.motivo)}</div>` : ''}
     <div class="datos">
@@ -890,7 +893,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=2';
+          s.src = 'nube-web.js?v=3';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);

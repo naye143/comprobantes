@@ -103,11 +103,13 @@
   }
   function aVista(c) {
     const cuenta = N.cuentas.find((x) => x.id === c.destino);
+    const descartado = c.destino === 'descartados';
     return {
       ...c,
       cuenta_id: c.destino,
-      cuenta: cuenta ? cuenta.nombre : 'Desconocido / Revisar',
-      revisar: !cuenta,
+      cuenta: cuenta ? cuenta.nombre : descartado ? 'Descartadas (no son comprobantes)' : 'Desconocido / Revisar',
+      revisar: !cuenta && !descartado,
+      descartado,
       motivo: cuenta ? null : c.motivo || (c.destino !== 'desconocidos' ? 'La cuenta ya no existe' : 'Revisar'),
     };
   }
@@ -115,7 +117,8 @@
     N.comprobantes
       .filter((c) => enPeriodo(c.ms, periodo))
       .map(aVista)
-      .filter((v) => !cuenta || (cuenta === 'revisar' ? v.revisar : v.cuenta_id === cuenta));
+      .filter((v) => (cuenta === 'descartados' ? v.descartado : !v.descartado))
+      .filter((v) => !cuenta || cuenta === 'descartados' || (cuenta === 'revisar' ? v.revisar : v.cuenta_id === cuenta));
 
   const soloDigitos = (s) => String(s || '').replace(/\D/g, '');
   const slug = (s) =>
@@ -275,9 +278,9 @@
       return aVista(c);
     }
     if (p === '/api/asignar') {
-      const valida = body.cuenta === 'desconocidos' || N.cuentas.some((x) => x.id === body.cuenta);
+      const valida = ['desconocidos', 'descartados'].includes(body.cuenta) || N.cuentas.some((x) => x.id === body.cuenta);
       if (!valida) throw new Error('Cuenta inválida');
-      await ref('comprobantes/' + body.hash).update({ destino: body.cuenta, motivo: null });
+      await ref('comprobantes/' + body.hash).update(body.cuenta === 'descartados' ? { destino: body.cuenta } : { destino: body.cuenta, motivo: null });
       // la compu también lo anota (si está apagada, lo hace cuando se prenda)
       col('pedidos').add({ tipo: 'asignar', hash: body.hash, cuenta: body.cuenta, creado: Date.now(), hecho: false }).catch(() => {});
       return { ok: true };
