@@ -350,8 +350,10 @@ async function analizarChat(esp, jid, opts = {}) {
   };
   let r = await preguntar(ctx.modelo, ctx.precioIn, ctx.precioOut);
   const cuitMal = (x) => x.cuit && !cuitValido(x.cuit);
-  // Si la IA rápida duda (o el CUIT no cierra), lo mira la IA más inteligente
-  if (ctx.modeloFuerte && (!r.es_seguro || (r.pidio_factura && cuitMal(r)))) {
+  // Para no saltearse ningún pedido: si la IA rápida duda, o dice que NO pidió factura pero hay
+  // señales (palabras de factura, letra, CUIT o fotos del cliente ese día), lo mira la IA más inteligente
+  const senal = deHoy.some((m) => !m.local && pareceFactura(m.texto || '')) || fotos.length > 0;
+  if (ctx.modeloFuerte && (!r.es_seguro || (!r.pidio_factura && senal))) {
     try {
       r = await preguntar(ctx.modeloFuerte, ctx.precioFuerteIn, ctx.precioFuerteOut);
       r.revisado_fuerte = true;
