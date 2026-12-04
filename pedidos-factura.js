@@ -1,0 +1,366 @@
+// Pedidos de factura (antes era el programa "Facturas" aparte).
+// Usa la misma conexión de WhatsApp que los comprobantes y Claude para entender los mensajes.
+// Solo lee: nunca manda mensajes ni marca nada como leído.
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import sharp from 'sharp';
+
+let ctx = null; // { log, claude: () => cliente de Anthropic, modelo, sumarGasto(esp, usd), precioIn, precioOut }
+export function configurar(c) {
+  ctx = c;
+}
+
+const DIA = 864e5;
+const RE_FACTURA = /\b(factura|facturar|facturame|facturame|facturá|fact\.?\s?[abc]\b|fc\s?[abc]?\b|comprobante fiscal|cuit|cuil|raz[oó]n social|responsable inscripto|monotribut|consumidor final)/i;
+const RE_CUIT = /\b(20|23|24|27|30|33|34)[-\s.]?\d{8}[-\s.]?\d\b/;
+const RE_FACTURA_ENVIADA = /(te (mando|paso|env[ií]o) (la )?factura|ah[ií] (va|te va|tenes|tenés) (la )?factura|ya (est[aá] )?facturad|factura (enviada|adjunta))/i;
+const CONDICIONES = ['Responsable Inscripto', 'Monotributo', 'Consumidor Final', 'Exento', 'No especificado'];
+
+// ---------- Datos de cada usuario ----------
+const rutaDatos = (esp) => path.join(esp.dir, 'facturas.json');
+const dirBoletas = (esp) => path.join(esp.dir, 'boletas');
+const dirFotos = (esp) => path.join(esp.dir, 'fotos-chat');
+
+function cargar(esp) {
+  if (esp.fact) return esp.fact;
+  let d = { facturas: [] };
+  try {
+    d = JSON.parse(fs.readFileSync(rutaDatos(esp), 'utf8'));
+    if (!Array.isArray(d.facturas)) d.facturas = [];
+  } catch {
+    /* todavía no hay */
+  }
+  let chats = {};
+  try {
+    chats = JSON.parse(fs.readFileSync(path.join(esp.dir, 'chatlog.json'), 'utf8'));
+  } catch {
+    /* nada */
+  }
+  esp.fact = { datos: d, chats, timers: new Map() };
+  return esp.fact;
+}
+function guardar(esp) {
+  const f = cargar(esp);
+  const tmp = rutaDatos(esp) + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(f.datos, null, 1));
+  fs.renameSync(tmp, rutaDatos(esp));
+  esp.factCambio = Date.now();
+}
+function guardarChats(esp) {
+  clearTimeout(esp.factChatT);
+  esp.factChatT = setTimeout(() => {
+    const f = cargar(esp);
+    // solo lo de los últimos 45 días
+    const lim = Date.now() - 45 * DIA;
+    for (const [jid, c] of Object.entries(f.chats)) {
+      c.msgs = (c.msgs || []).filter((m) => m.ts >= lim).slice(-40);
+      if (!c.msgs.length) delete f.chats[jid];
+    }
+    fsp.writeFile(path.join(esp.dir, 'chatlog.json'), JSON.stringify(f.chats)).catch(() => {});
+  }, 4000);
+}
+
+// ---------- Lo que ve la app ----------
+export function listar(esp) {
+  const { facturas } = cargar(esp).datos;
+  return facturas
+    .map((f) => ({
+      id: String(f.id),
+      estado: f.estado === 'facturada' ? 'facturada' : 'pendiente',
+      creado_en: f.creado_en || null,
+      ms: new Date(f.creado_en || 0).getTime() || 0,
+      facturada_en: f.facturada_en || null,
+      detectada_en_chat: Boolean(f.detectada_en_chat),
+      cliente: f.cliente_nombre_o_razon_social || '',
+      contacto: f.nombre_contacto || '',
+      telefono: f.telefono || '',
+      cuit: f.cuit || '',
+      condicion_iva: f.condicion_iva || '',
+      detalle: f.detalle_boleta || '',
+      monto: f.monto_total || '',
+      dudoso: f.dudoso === true || f.dudoso === 'true' || f.dudoso === 'True',
+      motivo_duda: f.motivo_duda || '',
+      boleta: f.boleta || null,
+      mensajes: Array.isArray(f.mensajes) ? f.mensajes.slice(-12).map((x) => String(x).slice(0, 400)) : [],
+    }))
+    .sort((a, b) => b.ms - a.ms);
+}
+
+export function cambiarEstado(esp, id, estado) {
+  if (!['pendiente', 'facturada'].includes(estado)) throw new Error('Estado inválido');
+  const f = cargar(esp).datos.facturas.find((x) => String(x.id) === String(id));
+  if (!f) throw new Error('No encontrada');
+  f.estado = estado;
+  if (estado === 'facturada') f.facturada_en = new Date().toISOString();
+  else delete f.facturada_en;
+  delete f.detectada_en_chat;
+  guardar(esp);
+}
+
+export function borrar(esp, id) {
+  const d = cargar(esp).datos;
+  const i = d.facturas.findIndex((x) => String(x.id) === String(id));
+  if (i < 0) throw new Error('No encontrada');
+  const [f] = d.facturas.splice(i, 1);
+  guardar(esp);
+  if (f.boleta && !d.facturas.some((x) => x.boleta === f.boleta)) fsp.rm(path.join(dirBoletas(esp), path.basename(f.boleta)), { force: true }).catch(() => {});
+}
+
+export async function boleta(esp, nombre) {
+  const buffer = await fsp.readFile(path.join(dirBoletas(esp), path.basename(String(nombre))));
+  return { mime: 'image/jpeg', buffer };
+}
+
+// ---------- Lo que llega por WhatsApp ----------
+function textoDe(c) {
+  if (!c) return '';
+  return (
+    c.conversation ||
+    c.extendedTextMessage?.text ||
+    c.imageMessage?.caption ||
+    c.documentMessage?.caption ||
+    c.documentMessage?.fileName ||
+    c.videoMessage?.caption ||
+    ''
+  );
+}
+function tipoDe(c) {
+  if (!c) return null;
+  if (c.imageMessage) return 'foto';
+  if (c.documentMessage) return /pdf/i.test(c.documentMessage.mimetype || c.documentMessage.fileName || '') ? 'pdf' : 'archivo';
+  if (c.audioMessage) return 'audio';
+  if (c.stickerMessage) return 'sticker';
+  if (c.videoMessage) return 'video';
+  return null;
+}
+
+// Se llama con cada mensaje de un chat (del cliente o del local)
+export function anotar(esp, msg, contenido, ts) {
+  const jid = msg.key?.remoteJid || '';
+  if (!jid || jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return;
+  const f = cargar(esp);
+  const texto = textoDe(contenido).slice(0, 600);
+  const tipo = tipoDe(contenido);
+  if (!texto && !tipo) return;
+  const c = (f.chats[jid] ||= { msgs: [] });
+  if (!msg.key.fromMe && msg.pushName) c.nombre = msg.pushName;
+  const numero = (msg.key.senderPn || msg.key.remoteJidAlt || jid).split('@')[0].split(':')[0];
+  if (/^\d{8,15}$/.test(numero)) c.telefono = '+' + numero;
+  if (c.msgs.some((m) => m.id === msg.key.id)) return;
+  c.msgs.push({ id: msg.key.id, ts: ts || Date.now(), local: Boolean(msg.key.fromMe), texto, tipo });
+  c.msgs.sort((a, b) => a.ts - b.ts);
+  guardarChats(esp);
+
+  const reciente = Date.now() - (ts || Date.now()) < 2 * DIA;
+  if (!reciente) return;
+  if (msg.key.fromMe) {
+    // El local mandó un PDF o dijo "te mando la factura": el pendiente de ese chat queda como hecho
+    if (tipo === 'pdf' || RE_FACTURA_ENVIADA.test(texto)) marcarHechaPorChat(esp, jid);
+  } else if (RE_FACTURA.test(texto) || RE_CUIT.test(texto)) {
+    disparar(esp, jid);
+  }
+}
+
+// Foto que mandó un cliente (se guarda chica, para mostrarle a Claude las últimas 3 del chat)
+export async function anotarFoto(esp, jid, buffer, msgId) {
+  if (!jid || jid.endsWith('@g.us')) return;
+  try {
+    await fsp.mkdir(dirFotos(esp), { recursive: true });
+    const chica = await sharp(buffer).rotate().resize({ width: 1400, height: 2400, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer();
+    const nombre = `${Date.now()}_${String(msgId || '').replace(/[^\w-]/g, '').slice(0, 30)}.jpg`;
+    await fsp.writeFile(path.join(dirFotos(esp), nombre), chica);
+    const c = (cargar(esp).chats[jid] ||= { msgs: [] });
+    c.fotos = [...(c.fotos || []), { archivo: nombre, ts: Date.now() }].slice(-3);
+    guardarChats(esp);
+  } catch {
+    /* no se pudo achicar: no importa */
+  }
+}
+
+function marcarHechaPorChat(esp, jid) {
+  const lim = Date.now() - 45 * DIA;
+  const f = cargar(esp)
+    .datos.facturas.filter((x) => x.chat_id === jid && x.estado === 'pendiente' && new Date(x.creado_en).getTime() >= lim)
+    .sort((a, b) => String(b.creado_en).localeCompare(String(a.creado_en)))[0];
+  if (!f) return;
+  f.estado = 'facturada';
+  f.facturada_en = new Date().toISOString();
+  f.detectada_en_chat = true;
+  guardar(esp);
+  ctx?.log.info(`[${esp.id}] 🧾 Factura marcada como hecha (se vio en el chat): ${f.cliente_nombre_o_razon_social || f.nombre_contacto || jid}`);
+}
+
+// Espera un poco (el cliente suele mandar foto y texto por separado) y analiza el chat
+export function disparar(esp, jid, demora = 45000) {
+  const f = cargar(esp);
+  clearTimeout(f.timers.get(jid));
+  f.timers.set(
+    jid,
+    setTimeout(() => {
+      f.timers.delete(jid);
+      analizarChat(esp, jid).catch((e) => ctx?.log.warn(`[${esp.id}] Facturas: no se pudo analizar un chat (${e.message})`));
+    }, demora)
+  );
+}
+
+const fechaCorta = (ms) => new Date(ms).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+const HERRAMIENTA = {
+  name: 'registrar_pedido_factura',
+  description: 'Registra si el cliente pide factura y los datos para hacerla.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      pidio_factura: { type: 'boolean' },
+      cliente_nombre_o_razon_social: { type: 'string' },
+      cuit: { type: 'string' },
+      condicion_iva: { type: 'string', enum: CONDICIONES },
+      detalle_boleta: { type: 'string' },
+      monto_total: { type: 'string' },
+      telefono: { type: 'string' },
+      ya_facturada: { type: 'boolean' },
+      imagen_boleta: { type: 'integer' },
+      es_seguro: { type: 'boolean' },
+      motivo_duda: { type: 'string' },
+    },
+    required: ['pidio_factura', 'cliente_nombre_o_razon_social', 'cuit', 'condicion_iva', 'detalle_boleta', 'monto_total', 'telefono', 'ya_facturada', 'imagen_boleta', 'es_seguro', 'motivo_duda'],
+  },
+};
+
+const INSTRUCCIONES = `Sos un asistente administrativo de un negocio mayorista de ropa en Argentina.
+Te paso mensajes de un chat de WhatsApp entre el LOCAL y un CLIENTE y, a veces, fotos numeradas que mandó el cliente.
+Muchos clientes piden factura SIN decirlo: mandan solo la foto del ticket/boleta del local, o la foto del ticket y su CUIT, o solo el CUIT, o su razón social y condición de IVA.
+1. pidio_factura: true si el cliente pide factura (A, B o C) o comprobante fiscal, AUNQUE no use la palabra "factura". Cuenta: foto de un ticket/boleta/remito de compra del local; un CUIT/CUIL, razón social o condición de IVA; pedirlo con palabras. NO cuenta: fotos de prendas, catálogo, comprobantes de transferencia o de pago SOLOS (sin CUIT ni ticket), saludos, consultas de precio o stock.
+2. cliente_nombre_o_razon_social: nombre o razón social para la factura. Si no aparece, "".
+3. cuit: formato XX-XXXXXXXX-X si podés armarlo (11 dígitos), del texto o de la foto. Si no, "".
+4. condicion_iva: una de la lista. Si pide "factura A" suele ser Responsable Inscripto.
+5. detalle_boleta: resumen breve (máx. 200 caracteres) del ticket: productos, cantidades, fecha, número. Si no hay ticket, lo que dice el chat de la compra.
+6. monto_total: total del ticket tal como figura (ej "45.800,00"). Si no hay, "".
+7. telefono: el teléfono del chat que te paso, salvo que el cliente indique otro.
+8. ya_facturada: true si DESPUÉS del pedido el LOCAL ya mandó la factura (un PDF, una imagen de factura electrónica, o "te mando la factura"). Si no, false.
+9. imagen_boleta: número de la foto que es el ticket/boleta (1, 2, 3...). Si ninguna, 0.
+10. es_seguro: true si estás segura de pidio_factura; false si hay dudas (foto borrosa, número que podría ser DNI o teléfono, CUIT sin contexto, mensaje ambiguo).
+11. motivo_duda: si es_seguro es false, la duda en una frase corta y simple. Si no, "".
+No inventes datos.`;
+
+async function analizarChat(esp, jid) {
+  if (!ctx?.claude()) throw new Error('Falta la clave de Claude');
+  const f = cargar(esp);
+  const c = f.chats[jid];
+  if (!c || !c.msgs?.length) return 'nada';
+  // Si ya hay un pedido pendiente de este chat en los últimos 30 min, se actualiza ese
+  const msgs = c.msgs.slice(-15);
+  const lineas = msgs.map((m) => `[${fechaCorta(m.ts)}] ${m.local ? 'LOCAL' : 'CLIENTE'}: ${m.tipo ? `(${m.tipo}) ` : ''}${m.texto || ''}`.trim());
+  const fotos = [];
+  for (const ft of c.fotos || []) {
+    if (Date.now() - ft.ts > 2 * DIA) continue;
+    const b = await fsp.readFile(path.join(dirFotos(esp), ft.archivo)).catch(() => null);
+    if (b) fotos.push({ archivo: ft.archivo, b });
+  }
+  const contenido = [{ type: 'text', text: `${INSTRUCCIONES}\n\nTeléfono del chat: ${c.telefono || jid.split('@')[0]}\n\n--- MENSAJES (del más viejo al más nuevo) ---\n${lineas.join('\n')}` }];
+  fotos.forEach((ft, i) => {
+    contenido.push({ type: 'text', text: `Foto ${i + 1}:` });
+    contenido.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: ft.b.toString('base64') } });
+  });
+  const res = await ctx.claude().messages.create({
+    model: ctx.modelo,
+    max_tokens: 600,
+    tools: [HERRAMIENTA],
+    tool_choice: { type: 'tool', name: HERRAMIENTA.name },
+    messages: [{ role: 'user', content: contenido }],
+  });
+  const u = res.usage || {};
+  ctx.sumarGasto(esp, ((u.input_tokens || 0) * ctx.precioIn + (u.output_tokens || 0) * ctx.precioOut) / 1e6);
+  const r = res.content.find((b) => b.type === 'tool_use')?.input;
+  if (!r) throw new Error('Claude no devolvió los datos');
+  if (!r.pidio_factura && r.es_seguro) return 'nada';
+
+  const dudoso = !r.es_seguro;
+  let elegida = r.imagen_boleta >= 1 && r.imagen_boleta <= fotos.length ? fotos[r.imagen_boleta - 1] : null;
+  if (!elegida && dudoso && fotos.length) elegida = fotos[fotos.length - 1];
+  let nombreBoleta = null;
+  if (elegida) {
+    await fsp.mkdir(dirBoletas(esp), { recursive: true });
+    nombreBoleta = elegida.archivo;
+    await fsp.writeFile(path.join(dirBoletas(esp), nombreBoleta), elegida.b);
+  }
+  const datos = {
+    cliente_nombre_o_razon_social: r.cliente_nombre_o_razon_social || '',
+    cuit: r.cuit || '',
+    condicion_iva: r.condicion_iva || 'No especificado',
+    detalle_boleta: r.detalle_boleta || '',
+    monto_total: r.monto_total || '',
+    telefono: r.telefono || c.telefono || '',
+    dudoso,
+    motivo_duda: dudoso ? r.motivo_duda || 'No se sabe bien si pidió factura.' : '',
+    nombre_contacto: c.nombre || '',
+    chat_id: jid,
+    mensajes: lineas,
+  };
+  if (nombreBoleta) datos.boleta = nombreBoleta;
+  if (r.ya_facturada) Object.assign(datos, { estado: 'facturada', facturada_en: new Date().toISOString(), detectada_en_chat: true });
+
+  const lista = f.datos.facturas;
+  const lim = Date.now() - 30 * 60 * 1000;
+  const existente = lista.find((x) => x.chat_id === jid && x.estado === 'pendiente' && new Date(x.actualizado_en || x.creado_en).getTime() >= lim);
+  if (existente) {
+    if (!dudoso) existente.motivo_duda = '';
+    for (const [k, v] of Object.entries(datos)) if (v !== null && v !== undefined && v !== '' && v !== 'No especificado') existente[k] = v;
+    existente.dudoso = dudoso && existente.dudoso !== false;
+    existente.actualizado_en = new Date().toISOString();
+  } else {
+    lista.push({ id: crypto.randomUUID(), estado: 'pendiente', creado_en: new Date().toISOString(), ...datos });
+  }
+  guardar(esp);
+  ctx.log.info(`[${esp.id}] 🧾 ${r.ya_facturada ? 'Pedido ya facturado' : dudoso ? 'Posible pedido de factura (no es seguro)' : 'Pedido de factura'}: ${datos.cliente_nombre_o_razon_social || datos.nombre_contacto || datos.telefono}`);
+  return 'nuevo';
+}
+
+// "Revisar el mes": vuelve a mirar los chats de este mes que tienen señales de pedido y todavía no tienen uno
+export async function revisarMes(esp) {
+  const f = cargar(esp);
+  const ini = new Date();
+  ini.setDate(1);
+  ini.setHours(0, 0, 0, 0);
+  let n = 0;
+  for (const [jid, c] of Object.entries(f.chats)) {
+    const delMes = (c.msgs || []).filter((m) => m.ts >= ini.getTime());
+    if (!delMes.some((m) => !m.local && (RE_FACTURA.test(m.texto || '') || RE_CUIT.test(m.texto || '')))) continue;
+    if (f.datos.facturas.some((x) => x.chat_id === jid && String(x.creado_en) >= ini.toISOString())) continue;
+    await analizarChat(esp, jid).catch(() => {});
+    n++;
+  }
+  return { revisados: n };
+}
+
+// Trae lo que tenía el programa "Facturas" viejo (una sola vez)
+export async function importarViejo(esp, url = 'http://127.0.0.1:3000') {
+  const r = await fetch(url + '/api/facturas', { signal: AbortSignal.timeout(8000) });
+  if (!r.ok) throw new Error('El programa Facturas no responde');
+  const viejas = await r.json();
+  const d = cargar(esp).datos;
+  const ya = new Set(d.facturas.map((x) => String(x.id)));
+  await fsp.mkdir(dirBoletas(esp), { recursive: true });
+  let n = 0;
+  for (const v of viejas) {
+    if (ya.has(String(v.id))) continue;
+    if (v.boleta) {
+      try {
+        const b = await fetch(url + '/boletas/' + encodeURIComponent(v.boleta), { signal: AbortSignal.timeout(15000) });
+        if (b.ok) {
+          const chica = await sharp(Buffer.from(await b.arrayBuffer())).rotate().resize({ width: 1400, height: 2400, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer();
+          v.boleta = path.basename(v.boleta).replace(/\.[^.]+$/, '') + '.jpg';
+          await fsp.writeFile(path.join(dirBoletas(esp), v.boleta), chica);
+        } else v.boleta = null;
+      } catch {
+        v.boleta = null;
+      }
+    }
+    d.facturas.push({ ...v, dudoso: v.dudoso === true || v.dudoso === 'true' || v.dudoso === 'True' });
+    n++;
+  }
+  guardar(esp);
+  return n;
+}

@@ -25,7 +25,7 @@ import QRCode from 'qrcode';
 import sharp from 'sharp';
 import { PDFDocument } from 'pdf-lib';
 import * as nube from './nube.js';
-import * as facturas from './facturas.js';
+import * as pf from './pedidos-factura.js';
 import Anthropic from '@anthropic-ai/sdk';
 import {
   makeWASocket,
@@ -91,6 +91,15 @@ const log = pino({ level: 'debug' }, salidaLog);
 
 // Claves cargadas desde la app (data/claves.json). Tienen prioridad sobre el .env.
 const CLAVES_PATH = path.join(DATA_DIR, 'claves.json');
+// Si el programa se mudó a internet (Railway), esta compu ya no lee WhatsApp
+const MUDADO_PATH = path.join(DATA_DIR, 'mudado.json');
+const mudado = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(MUDADO_PATH, 'utf8'));
+  } catch {
+    return null;
+  }
+})();
 function leerClavesGuardadas() {
   try {
     return JSON.parse(fs.readFileSync(CLAVES_PATH, 'utf8'));
@@ -744,7 +753,12 @@ function guardarMensaje(esp, g) {
 async function leerMensajeGuardado(esp, g) {
   const buffer = await downloadMediaMessage(g.msg, 'buffer', {}, { logger: pino({ level: 'warn' }), reuploadRequest: esp.sock?.updateMediaMessage });
   if (buffer.length < CFG.minBytes || buffer.length > CFG.maxMb * 1024 * 1024) return 'ignorado';
+  const jid = g.msg?.key?.remoteJid;
+  const conFacturas = tieneFacturas(esp) && jid && !g.msg?.key?.fromMe;
+  if (conFacturas && String(g.mime).startsWith('image/')) await pf.anotarFoto(esp, jid, buffer, g.id);
   const r = await procesarArchivo({ esp, buffer, mime: g.mime, nombreOriginal: g.nombre, remitente: g.remitente });
+  // Si no es un comprobante de pago (por ejemplo, la foto del ticket), puede ser un pedido de factura
+  if (conFacturas && r?.datos?.es_comprobante_valido === false) pf.disparar(esp, jid);
   return r ? 'nuevo' : 'repetido';
 }
 // Vuelve a leer las fotos/PDF recibidos en las últimas N horas (los ya leídos no se duplican)
@@ -839,6 +853,7 @@ async function limpiarMensajes(esp) {
 // Arranca (o reinicia) la conexión de WhatsApp de un usuario.
 // Si nunca se vinculó, muestra QR / código en la app y se detiene sola si nadie lo escanea.
 async function iniciarWhatsApp(esp) {
+  if (esp.detenido || mudado) return;
   if (esp.sock) {
     try {
       esp.sock.end(undefined);
@@ -952,6 +967,7 @@ function manejarMensaje(esp, msg, origen) {
   try {
     const ts = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp ?? 0) * 1000;
     anotarChat(esp, msg, ts);
+    if (tieneFacturas(esp)) pf.anotar(esp, msg, desenvolver(msg.message), ts);
     const reciente = ts && Date.now() - ts < CFG.horasPendientes * 3600 * 1000;
     const enReleer = esp.releerDesde && ts >= esp.releerDesde;
     const delMes = ts && Date.now() - ts < 35 * 864e5;
@@ -1275,6 +1291,29 @@ function iniciarServidor() {
         res.setHeader('Set-Cookie', `nayes_sesion=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 86400}${esHttps(req) ? '; Secure' : ''}`);
         return enviarJson(res, 200, { ok: true });
       }
+      // Mudanza: la compu de internet (Railway) recibe los datos de la compu de la casa
+      if (p === '/api/mudanza/recibir' && req.method === 'POST') {
+        const codigo = req.headers['x-codigo'] || '';
+        const esperado = env.MUDANZA_CODIGO || '';
+        if (!esperado || codigo.length !== esperado.length || !crypto.timingSafeEqual(Buffer.from(codigo), Buffer.from(esperado))) return enviarJson(res, 403, { error: 'Código incorrecto' });
+        if ((await leerUsuarios()).length && !env.MUDANZA_PISAR) return enviarJson(res, 409, { error: 'Este servidor ya tiene datos' });
+        const partes = [];
+        let total = 0;
+        for await (const ch of req) {
+          total += ch.length;
+          if (total > 900 * 1024 * 1024) return enviarJson(res, 413, { error: 'Demasiado grande' });
+          partes.push(ch);
+        }
+        const tgz = path.join(os.tmpdir(), 'mudanza.tgz');
+        await fsp.writeFile(tgz, Buffer.concat(partes));
+        await ejecutar('tar', ['-xzf', tgz, '-C', DATA_DIR]);
+        await fsp.rm(tgz, { force: true });
+        await fsp.rm(MUDADO_PATH, { force: true }).catch(() => {});
+        log.info(`📦 Mudanza recibida (${Math.round(total / 1024)} KB). Reiniciando para arrancar con esos datos…`);
+        enviarJson(res, 200, { ok: true });
+        setTimeout(() => process.exit(0), 1500); // Railway lo vuelve a arrancar solo
+        return;
+      }
       // Olvidé mi contraseña: solo desde la misma compu donde corre el programa
       if (p === '/api/recuperar' && req.method === 'POST') {
         if (!esLocal(req)) return enviarJson(res, 403, { error: 'Solo se puede desde la compu donde está el programa' });
@@ -1336,6 +1375,16 @@ function iniciarServidor() {
         }
         if (p.startsWith('/api/admin/')) {
           if (!yo.admin) return enviarJson(res, 403, { error: 'Solo el administrador' });
+          if (p === '/api/admin/mudanza' && req.method === 'POST') {
+            if (!esLocal(req)) return enviarJson(res, 403, { error: 'Solo desde la compu del programa' });
+            const { url: destino, codigo } = await leerCuerpo(req);
+            try {
+              const r = await mudarA(String(destino || ''), String(codigo || ''));
+              return enviarJson(res, 200, { ok: true, ...r });
+            } catch (e) {
+              return enviarJson(res, 400, { error: e.message });
+            }
+          }
           if (p === '/api/admin/claves' && req.method === 'GET') {
             return enviarJson(res, 200, { anthropic: Boolean(CFG.anthropicKey) });
           }
@@ -1509,31 +1558,27 @@ function iniciarServidor() {
         if (p.startsWith('/api/facturas')) {
           if (!tieneFacturas(esp)) return enviarJson(res, 404, { error: 'La sección Facturas no está activada' });
           try {
-            if (p === '/api/facturas') return enviarJson(res, 200, { items: await facturas.listar(), apagado: false });
+            if (p === '/api/facturas') return enviarJson(res, 200, { items: pf.listar(esp), apagado: false });
             if (p === '/api/facturas/estado' && req.method === 'POST') {
               const { id, estado } = await leerCuerpo(req);
-              await facturas.cambiarEstado(String(id || ''), estado);
+              pf.cambiarEstado(esp, String(id || ''), estado);
               nube.marcarFacturasCambio(esp);
               return enviarJson(res, 200, { ok: true });
             }
             if (p === '/api/facturas/borrar' && req.method === 'POST') {
               const { id } = await leerCuerpo(req);
-              await facturas.borrar(String(id || ''));
+              pf.borrar(esp, String(id || ''));
               nube.marcarFacturasCambio(esp);
               return enviarJson(res, 200, { ok: true });
             }
             if (p === '/api/facturas/boleta') {
-              const b = await facturas.boleta(url.searchParams.get('f') || '');
+              const b = await pf.boleta(esp, url.searchParams.get('f') || '');
               res.writeHead(200, { 'Content-Type': b.mime, 'Cache-Control': 'private, max-age=86400' });
               return res.end(b.buffer);
             }
-            if (p === '/api/facturas/revisar' && req.method === 'POST') {
-              await facturas.revisarMes();
-              return enviarJson(res, 200, { ok: true });
-            }
+            if (p === '/api/facturas/revisar' && req.method === 'POST') return enviarJson(res, 200, { ok: true, ...(await pf.revisarMes(esp)) });
           } catch (e) {
-            if (p === '/api/facturas') return enviarJson(res, 200, { items: [], apagado: true });
-            return enviarJson(res, 502, { error: 'El programa Facturas no responde: ' + e.message });
+            return enviarJson(res, 400, { error: e.message });
           }
           return enviarJson(res, 404, { error: 'No existe' });
         }
@@ -1828,18 +1873,17 @@ const accionesNube = {
       return {};
     }
     if (p.tipo === 'factura_estado') {
-      await facturas.cambiarEstado(String(p.id || ''), p.estado);
+      pf.cambiarEstado(esp, String(p.id || ''), p.estado);
       nube.marcarFacturasCambio(esp);
       return {};
     }
     if (p.tipo === 'factura_borrar') {
-      await facturas.borrar(String(p.id || ''));
+      pf.borrar(esp, String(p.id || ''));
       nube.marcarFacturasCambio(esp);
       return {};
     }
     if (p.tipo === 'factura_revisar') {
-      await facturas.revisarMes();
-      return {};
+      return await pf.revisarMes(esp);
     }
     if (p.tipo === 'borrar') return { borrados: await borrarComprobantes(esp, p.hashes) };
     if (p.tipo === 'actualizar') {
@@ -1854,17 +1898,81 @@ const accionesNube = {
   },
 };
 
+// Manda todos los datos (usuarios, WhatsApp vinculado, cuentas, comprobantes, facturas, clave de Claude)
+// a la compu de internet. Después, esta compu deja de leer WhatsApp para que no lean las dos a la vez.
+async function mudarA(destino, codigo) {
+  if (!/^https:\/\/[a-z0-9.-]+(:\d+)?\/?$/i.test(destino) && !/^http:\/\/(localhost|127\.0\.0\.1):\d+\/?$/.test(destino)) throw new Error("Dirección inválida");
+  if (!codigo) throw new Error('Falta el código');
+  const base = destino.replace(/\/$/, '');
+  const prueba = await fetch(base + '/api/setup', { signal: AbortSignal.timeout(15000) }).catch(() => null);
+  if (!prueba || !prueba.ok) throw new Error('No se pudo conectar con el servidor de internet');
+  // La clave de Claude viaja también (si estaba en .env, se pasa a claves.json)
+  const k = leerClavesGuardadas();
+  if (!k.anthropic && CFG.anthropicKey) await escribirJson(CLAVES_PATH, { ...k, anthropic: CFG.anthropicKey });
+  // 1) Se cierran los WhatsApp de esta compu (así no quedan dos usando la misma vinculación)
+  for (const esp of espacios.values()) {
+    try {
+      esp.sock?.end(undefined);
+    } catch {
+      /* nada */
+    }
+    esp.sock = null;
+    esp.detenido = true;
+  }
+  nube.detener();
+  await new Promise((r) => setTimeout(r, 2000));
+  // 2) Se empaqueta la carpeta de datos (sin el registro de la compu)
+  const tgz = path.join(os.tmpdir(), 'mudanza-' + Date.now() + '.tgz');
+  await ejecutar('tar', ['-czf', tgz, '--exclude=programa.log', '--exclude=programa.pid', '--exclude=version.txt', '--exclude=atajo-grande.txt', '--exclude=mudado.json', '-C', DATA_DIR, '.']);
+  const cuerpo = await fsp.readFile(tgz);
+  await fsp.rm(tgz, { force: true });
+  const r = await fetch(base + '/api/mudanza/recibir', { method: 'POST', headers: { 'x-codigo': codigo, 'Content-Type': 'application/gzip' }, body: cuerpo, signal: AbortSignal.timeout(300000) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    // Si falló, esta compu se reinicia y vuelve a leer WhatsApp como siempre
+    reiniciarPrograma();
+    throw new Error(j.error || 'El servidor no aceptó la mudanza (' + r.status + ')');
+  }
+  await escribirJson(MUDADO_PATH, { url: base, fecha: new Date().toISOString(), kb: Math.round(cuerpo.length / 1024) });
+  log.info(`🚚 Mudanza hecha a ${base}. Esta compu deja de leer WhatsApp.`);
+  setTimeout(() => reiniciarPrograma(), 1500);
+  return { kb: Math.round(cuerpo.length / 1024) };
+}
+
+// Después de mudarse, el ícono "Comprobantes" de la compu abre la app de internet
+async function atajoAlLink() {
+  if (process.platform !== 'win32') return;
+  const ps = `$s=New-Object -ComObject WScript.Shell; foreach($d in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'))){ $p=Join-Path $d 'Comprobantes.lnk'; if(Test-Path $p){ $l=$s.CreateShortcut($p); $l.Arguments='--app=${CFG.linkApp} --window-size=1280,860'; $l.Save() } }`;
+  await ejecutar('powershell', ['-NoProfile', '-Command', ps]);
+  // Ya no hace falta que arranque con la compu
+  const inicio = path.join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
+  for (const f of ['Comprobantes Nayes.vbs']) await fsp.rename(path.join(inicio, f), path.join(APP_ROOT, f + '.desactivado')).catch(() => {});
+}
+
 // La sección Facturas se activa sola para la administradora si el programa Facturas está en esta compu
 const tieneFacturas = (esp) => Boolean(esp.cfg.modulos?.facturas);
 async function activarFacturasSiHay() {
-  if (!(await facturas.disponible())) return;
+  const viejo = process.env.FACTURAS_URL || 'http://127.0.0.1:3000';
+  const hayViejo = await fetch(viejo + '/api/estado', { signal: AbortSignal.timeout(4000) }).then((r) => r.ok).catch(() => false);
   const admin = (await leerUsuarios()).find((x) => x.admin);
   if (!admin) return;
   const esp = await obtenerEspacio(admin.espacio);
-  if (esp.cfg.modulos?.facturas !== undefined) return; // ya decidido (activada o desactivada)
-  esp.cfg.modulos = { ...(esp.cfg.modulos || {}), facturas: true };
-  await esp.guardarConfig();
-  log.info(`[${esp.id}] Sección Facturas activada (el programa Facturas está en esta compu)`);
+  if (hayViejo && esp.cfg.modulos?.facturas === undefined) {
+    esp.cfg.modulos = { ...(esp.cfg.modulos || {}), facturas: true };
+    await esp.guardarConfig();
+    log.info(`[${esp.id}] Sección Facturas activada`);
+  }
+  if (!hayViejo || !tieneFacturas(esp)) return;
+  // Pasa los pedidos del programa Facturas viejo a este (una vez) y lo apaga: ahora lo hace este programa
+  if (!esp.cfg.facturasImportadas) {
+    const n = await pf.importarViejo(esp, viejo);
+    esp.cfg.facturasImportadas = true;
+    await esp.guardarConfig();
+    nube.marcarFacturasCambio(esp);
+    log.info(`[${esp.id}] Se pasaron ${n} pedido(s) de factura del programa viejo`);
+  }
+  await fetch(viejo + '/api/apagar', { method: 'POST', signal: AbortSignal.timeout(4000) }).catch(() => {});
+  log.info('Programa Facturas viejo apagado (ahora los pedidos los lee este programa)');
 }
 
 // Telegram ya no se usa: borra los archivos y datos que quedaban de eso (una sola vez, sin tocar nada más)
@@ -2007,14 +2115,31 @@ async function main() {
     throw e;
   }
   await fsp.writeFile(path.join(DATA_DIR, 'programa.pid'), String(process.pid)).catch(() => {});
-  nube.iniciar({
+  if (!mudado) nube.iniciar({
     espacios,
     log,
     acciones: accionesNube,
     extraEstado: (esp) => ({ actualizacion: estadoActualizacion.hay || null, modulos: { facturas: tieneFacturas(esp) } }),
-    facturas: { activa: tieneFacturas, listar: facturas.listar, boleta: facturas.boleta },
+    facturas: { activa: tieneFacturas, listar: pf.listar, boleta: pf.boleta },
   });
-  activarFacturasSiHay().catch(() => {});
+  pf.configurar({
+    log,
+    claude: () => anthropic,
+    modelo: CFG.modelo,
+    precioIn: CFG.precioInputMTok,
+    precioOut: CFG.precioOutputMTok,
+    sumarGasto: (esp, usd) => {
+      esp.procesados.gasto[hoy()] = esp.gastoHoy() + usd;
+    },
+  });
+  if (mudado) {
+    // Esta compu ya no hace nada: la app funciona en internet. Se apaga el Facturas viejo por las dudas.
+    log.info(`Este programa se mudó a internet (${mudado.url}). En esta compu no se lee WhatsApp.`);
+    fetch('http://127.0.0.1:3000/api/apagar', { method: 'POST', signal: AbortSignal.timeout(4000) }).catch(() => {});
+    atajoAlLink().catch(() => {});
+    return;
+  }
+  activarFacturasSiHay().catch((e) => log.warn('Facturas: ' + e.message));
   iniciarActualizador();
 
   // Carga todos los espacios y conecta los WhatsApp que ya estaban vinculados

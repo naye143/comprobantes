@@ -222,6 +222,10 @@ export async function subirCuentas(esp) {
 let ultimoEstado = new Map();
 let estadoExtra = () => ({});
 let moduloFacturas = null;
+let detenida = false;
+export function detener() {
+  detenida = true;
+}
 async function subirEstado(esp, extra = {}) {
   extra = { ...estadoExtra(esp), ...extra };
   const qrId = esp.qr ? esp.qr.slice(-24) : null;
@@ -250,7 +254,7 @@ export function iniciar({ espacios, log, acciones, intervalo = 6000, extraEstado
   moduloFacturas = facturas;
   let corriendo = false;
   const vuelta = async () => {
-    if (corriendo) return;
+    if (corriendo || detenida) return;
     corriendo = true;
     try {
       for (const esp of espacios.values()) {
@@ -369,11 +373,12 @@ export function marcarFacturasCambio(esp) {
 
 async function sincronizarFacturas(esp, log) {
   if (!moduloFacturas || !moduloFacturas.activa(esp)) return;
-  if (Date.now() < (esp.nubeFactProxima || 0)) return;
+  if (Date.now() < (esp.nubeFactProxima || 0) && (esp.factCambio || 0) <= (esp.nubeFactVisto || 0)) return;
+  esp.nubeFactVisto = Date.now();
   esp.nubeFactProxima = Date.now() + 30 * 1000;
   let lista;
   try {
-    lista = await moduloFacturas.listar();
+    lista = await moduloFacturas.listar(esp);
   } catch {
     return; // el programa Facturas está apagado: se deja lo que ya hay en la nube
   }
@@ -399,7 +404,7 @@ async function sincronizarFacturas(esp, log) {
     if (firmas.get(f.id) === firma) continue;
     if (f.boleta && !boletas.has(f.id)) {
       try {
-        const b = await moduloFacturas.boleta(f.boleta);
+        const b = await moduloFacturas.boleta(esp, f.boleta);
         const out = await sharp(b.buffer).rotate().resize({ width: 1200, height: 2400, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 70 }).toBuffer();
         if (out.length * 1.34 < MAX_DOC) {
           await guardarDoc(esp, `boletas/${f.id}`, { mime: 'image/jpeg', b64: out.toString('base64') });
