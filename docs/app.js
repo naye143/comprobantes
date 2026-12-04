@@ -219,16 +219,17 @@ function vistaPro() {
   clearInterval(st.timer);
   $app.innerHTML = `<div class="plan-pro">
     <span class="pro" style="font-size:12px;margin:0">PLAN PRO</span>
-    <h1>Pedidos de factura automáticos</h1>
-    <p style="color:var(--tx2);margin:0">La app lee tu WhatsApp y te arma la lista de clientes que te pidieron factura, con todo listo para hacerla.</p>
+    <h1>Facturación inteligente</h1>
+    <p style="color:var(--tx2);margin:0">Detectamos automáticamente en tu WhatsApp a los clientes que solicitan factura y te entregamos cada pedido con los datos listos para emitirla.</p>
     <ul>
-      <li>Detecta quién pide factura, aunque solo manden el ticket, la letra o el CUIT</li>
-      <li>Junta nombre, CUIT, condición de IVA y monto</li>
-      <li>Te avisa si el CUIT está mal escrito</li>
-      <li>Marca solo las que ya facturaste</li>
-      <li>Aprende de tus correcciones</li>
+      <li>Detección automática de pedidos, incluso con solo el ticket, el tipo de factura o el CUIT</li>
+      <li>Razón social, CUIT, condición frente al IVA y monto en un solo lugar</li>
+      <li>Validación del CUIT antes de facturar</li>
+      <li>Seguimiento de pendientes y facturadas</li>
+      <li>Precisión que mejora con el uso</li>
     </ul>
-    <p style="font-weight:600;margin:0">¿Lo querés? Pedile a quien te dio la app que te active el plan Pro.</p>
+    <p style="font-weight:600;margin:0 0 4px">Disponible en el plan Pro.</p>
+    <p style="color:var(--tx2);margin:0;font-size:14px">Para activarlo, comunicate con nuestro equipo de soporte.</p>
   </div>`;
 }
 async function vistaFactura(id) {
@@ -674,8 +675,8 @@ function vistaLoginNube() {
     b.textContent = 'Entrando…';
     try {
       await window.nubeLogin(document.getElementById('usr').value, document.getElementById('clave').value);
-      location.hash = '#/';
-      router();
+      location.replace(location.pathname + '#/');
+      location.reload();
     } catch (err) {
       toast(err.message);
       b.disabled = false;
@@ -1162,7 +1163,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '28';
+const VERSION_APP = '29';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1186,7 +1187,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=28';
+          s.src = 'nube-web.js?v=29';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
@@ -1236,8 +1237,11 @@ async function chequearWA() {
     el.href = '#/ajustes/whatsapp';
     $app.parentNode.insertBefore(el, $app);
   }
-  const yo = await api('/api/yo').catch(() => null);
-  if (!yo) return;
+  const yo = st.yo ? await api('/api/yo').catch(() => null) : null;
+  if (!yo) {
+    el.style.display = 'none';
+    return;
+  }
   const e = yo.whatsapp;
   const ahora = Date.now();
   for (const k of Object.keys(alertaWA.desde)) if (k !== e) delete alertaWA.desde[k];

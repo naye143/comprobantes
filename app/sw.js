@@ -1,6 +1,6 @@
 // Service worker mínimo: guarda la "cáscara" de la app para que abra rápido.
 // Los datos (comprobantes) siempre se piden frescos al programa.
-const CACHE = 'nayes-app-v26';
+const CACHE = 'nayes-app-v27';
 const SHELL = ['./', 'icon.svg', 'manifest.webmanifest'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) =>

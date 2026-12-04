@@ -51,7 +51,10 @@
     N.uid = u.uid;
     N.usuario = String(u.email || '').split('@')[0];
     let primeros = 0;
+    // Se reinician las marcas: si quedaban de un ingreso anterior, el login se quedaba "Entrando…" para siempre
+    N.c1 = N.c2 = N.c3 = 0;
     await new Promise((ok) => {
+      setTimeout(ok, 15000); // por las dudas: nunca esperar más de 15 s
       const uno = () => ++primeros === 3 && ok();
       desuscribir.push(
         col('comprobantes')
