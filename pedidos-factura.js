@@ -364,7 +364,8 @@ export async function revisarMes(esp) {
     n++;
   }
   // Fotos que llegaron este mes y no eran comprobantes de pago (pueden ser tickets o boletas de días anteriores)
-  const hechas = (f.datos.fotosRevisadas ||= {});
+  delete f.datos.fotosRevisadas;
+  const hechas = (f.datos.fotosRevisadas2 ||= {});
   const guardadas = (await ctx.fotosGuardadas?.(esp, ini.getTime()).catch(() => [])) || [];
   let fotos = 0;
   for (const g of guardadas) {

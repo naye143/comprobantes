@@ -2155,7 +2155,7 @@ async function main() {
     // true si esa foto ya se leyó como comprobante de pago (no es un ticket)
     esComprobante: (esp, buffer) => {
       const h = esp.procesados.hashes[sha256(buffer)];
-      return Boolean(h && h.destino && !['descartado', 'descartados'].includes(h.destino));
+      return Boolean(h && h.destino && !['descartado', 'descartados', 'desconocidos'].includes(h.destino));
     },
   });
   if (mudado) {
