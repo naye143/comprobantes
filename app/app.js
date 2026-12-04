@@ -20,11 +20,13 @@ const srcArch = (hash) => (NUBE ? `src="${VACIO}" data-arch="${hash}"` : `src="a
 const blobArch = async (hash) => (NUBE ? window.nubeArchivo(hash) : (await fetch('api/archivo?h=' + hash, { credentials: 'same-origin' })).blob());
 function hidratarArchivos() {
   if (!NUBE) return;
-  document.querySelectorAll('[data-arch]').forEach(async (el) => {
-    const h = el.dataset.arch;
+  document.querySelectorAll('[data-arch],[data-boleta]').forEach(async (el) => {
+    const h = el.dataset.arch || el.dataset.boleta;
+    const esBoleta = Boolean(el.dataset.boleta);
     el.removeAttribute('data-arch');
+    el.removeAttribute('data-boleta');
     try {
-      const url = URL.createObjectURL(await blobArch(h));
+      const url = URL.createObjectURL(await (esBoleta ? window.nubeBoleta(h) : blobArch(h)));
       if (el.tagName === 'A') el.href = url;
       else el.src = url;
     } catch {
@@ -79,6 +81,145 @@ function marcarTab(tab) {
 function auto(fn) {
   clearInterval(st.timer);
   st.timer = setInterval(() => document.visibilityState === 'visible' && fn(true), 30000);
+}
+
+// ---------- Facturas (pedidos de factura que detecta el programa Facturas) ----------
+const srcBoleta = (f) => (!f.boleta && !f.tiene_boleta ? '' : NUBE ? `src="${VACIO}" data-boleta="${esc(f.id)}"` : `src="api/facturas/boleta?f=${encodeURIComponent(f.boleta)}"`);
+const montoF = (m) => {
+  const t = String(m ?? '').trim();
+  return !t ? 'Sin total' : t.startsWith('$') ? t : '$ ' + t;
+};
+const fechaF = (iso) => (iso ? new Date(iso).toLocaleString('es-AR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+async function copiar(texto, que) {
+  try {
+    await navigator.clipboard.writeText(texto);
+  } catch {
+    const ta = Object.assign(document.createElement('textarea'), { value: texto });
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+  toast(que + ' copiado');
+}
+function tarjetaFactura(f) {
+  const foto = srcBoleta(f) ? `<img ${srcBoleta(f)} alt="" loading="lazy">` : '<span>SIN FOTO</span>';
+  const cuitNum = String(f.cuit || '').replace(/\D/g, '');
+  return `<article class="card${f.dudoso && f.estado === 'pendiente' ? ' rev' : ''}">
+    <a class="thumb" href="#/f/${encodeURIComponent(f.id)}">${foto}</a>
+    <div class="info">
+      <div class="r1"><span class="tag${f.estado === 'pendiente' ? ' rev' : ''}">${f.estado === 'pendiente' ? 'Pendiente' : 'Facturada'}</span><span class="t">${esc(fechaF(f.creado_en))}</span></div>
+      <div class="m num">${esc(montoF(f.monto))}</div>
+      <div class="p">${esc(f.cliente || f.contacto || 'Cliente sin nombre')}</div>
+      <div class="p">${f.cuit ? `CUIT ${esc(f.cuit)}` : 'No pasó CUIT'}${f.condicion_iva && f.condicion_iva !== 'No especificado' ? ' · ' + esc(f.condicion_iva) : ''}</div>
+      ${f.dudoso && f.estado === 'pendiente' ? `<div class="why">No es seguro que pida factura. ${esc(f.motivo_duda || '')}</div>` : ''}
+      <div class="acts">
+        ${f.estado === 'pendiente' ? `<button class="btn pri" data-fest="facturada" data-fid="${esc(f.id)}">✓ Facturada</button>` : `<button class="btn" data-fest="pendiente" data-fid="${esc(f.id)}">Volver a pendientes</button>`}
+        ${cuitNum ? `<button class="btn" data-copiar="${esc(cuitNum)}" data-que="CUIT">Copiar CUIT</button>` : ''}
+        <button class="btn peligro" data-fborrar="${esc(f.id)}" aria-label="Descartar">${ICON.trash}</button>
+      </div>
+    </div>
+  </article>`;
+}
+function engancharFacturas(alCambiar) {
+  $app.querySelectorAll('[data-copiar]').forEach((b) => b.addEventListener('click', () => copiar(b.dataset.copiar, b.dataset.que)));
+  $app.querySelectorAll('[data-fest]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        await postJson('/api/facturas/estado', { id: b.dataset.fid, estado: b.dataset.fest });
+        toast(b.dataset.fest === 'facturada' ? 'Marcada como facturada' : 'Volvió a pendientes');
+        alCambiar();
+      } catch (e) {
+        toast(e.message);
+        b.disabled = false;
+      }
+    })
+  );
+  $app.querySelectorAll('[data-fborrar]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      if (!confirm('¿Descartar este pedido de factura?')) return;
+      try {
+        await postJson('/api/facturas/borrar', { id: b.dataset.fborrar });
+        toast('Descartado');
+        alCambiar();
+      } catch (e) {
+        toast(e.message);
+      }
+    })
+  );
+}
+async function vistaFacturas(estado, silencioso) {
+  marcarTab('facturas');
+  const r = await api('/api/facturas');
+  const todos = r.items || [];
+  const pend = todos.filter((f) => f.estado === 'pendiente');
+  const hechas = todos.filter((f) => f.estado === 'facturada');
+  const bf = document.getElementById('badge-f');
+  if (bf) {
+    bf.hidden = !pend.length;
+    bf.textContent = pend.length;
+  }
+  const q = (st.qFact || '').toLowerCase().trim();
+  const qNum = q.replace(/\D/g, '');
+  const lista = (estado === 'pendiente' ? pend : hechas).filter((f) => {
+    if (!q) return true;
+    const t = [f.cliente, f.contacto, f.telefono, f.cuit, f.detalle, f.monto].join(' ').toLowerCase();
+    return t.includes(q) || (qNum.length >= 3 && t.replace(/\D/g, '').includes(qNum));
+  });
+  if (silencioso && document.activeElement?.id === 'qf') return;
+  $app.innerHTML = `<div class="top"><h1>Facturas</h1></div>
+    <div class="chips" role="group" aria-label="Estado">
+      <a class="chip" href="#/facturas" aria-pressed="${estado === 'pendiente'}">Pendientes (${pend.length})</a>
+      <a class="chip" href="#/facturas/hechas" aria-pressed="${estado === 'facturada'}">Facturadas (${hechas.length})</a></div>
+    ${r.apagado ? '<div class="warn" style="margin:12px 16px">El programa Facturas está apagado en la compu. Abrilo desde su ícono para que lleguen pedidos nuevos.</div>' : ''}
+    <div class="search"><input id="qf" type="search" placeholder="Buscar cliente, CUIT, teléfono…" value="${esc(st.qFact || '')}" aria-label="Buscar"></div>
+    <div class="list">${lista.map(tarjetaFactura).join('') || `<p class="empty">${q ? 'No hay resultados.' : estado === 'pendiente' ? '✓ No hay facturas pendientes.' : 'Todavía no hay facturas hechas.'}</p>`}</div>`;
+  const qf = document.getElementById('qf');
+  qf.addEventListener('input', () => {
+    st.qFact = qf.value;
+    clearTimeout(st.qT);
+    st.qT = setTimeout(async () => {
+      await vistaFacturas(estado);
+      const n = document.getElementById('qf');
+      n.focus();
+      n.setSelectionRange(n.value.length, n.value.length);
+    }, 300);
+  });
+  engancharFacturas(() => vistaFacturas(estado));
+  auto((s) => vistaFacturas(estado, s));
+}
+async function vistaFactura(id) {
+  marcarTab('facturas');
+  clearInterval(st.timer);
+  const f = ((await api('/api/facturas')).items || []).find((x) => x.id === id);
+  if (!f) {
+    $app.innerHTML = `<div class="top"><a class="icon-btn" href="#/facturas" aria-label="Volver">${ICON.back}</a><h1>Factura</h1></div><p class="empty">Ya no existe.</p>`;
+    return;
+  }
+  const cuitNum = String(f.cuit || '').replace(/\D/g, '');
+  const fila = (k, v, copia) => (v ? `<div class="dato"><span>${k}</span><span>${esc(v)}${copia ? ` <button class="lnk" data-copiar="${esc(copia)}" data-que="${k}">Copiar</button>` : ''}</span></div>` : '');
+  $app.innerHTML = `<div class="top"><a class="icon-btn" href="#/facturas${f.estado === 'facturada' ? '/hechas' : ''}" aria-label="Volver">${ICON.back}</a><h1>${esc(montoF(f.monto))}</h1></div>
+    <div class="det"><div class="det-izq">
+    ${f.dudoso && f.estado === 'pendiente' ? `<div class="warn" style="margin:12px 16px 0">No es seguro que pida factura. ${esc(f.motivo_duda || '')}</div>` : ''}
+    <div class="datos">
+      ${fila('Cliente', f.cliente || f.contacto, f.cliente)}
+      ${fila('CUIT / CUIL', f.cuit, cuitNum)}
+      ${fila('Condición IVA', f.condicion_iva)}
+      ${fila('Total', montoF(f.monto), String(f.monto || '').replace(/[^\d,.]/g, ''))}
+      ${fila('Detalle', f.detalle)}
+      ${fila('Teléfono', f.telefono, f.telefono)}
+      ${fila('Recibido', fechaF(f.creado_en))}
+      ${f.facturada_en ? fila('Facturada', f.detectada_en_chat ? 'Se vio en el chat que ya le mandaste la factura' : fechaF(f.facturada_en)) : ''}
+    </div>
+    <div class="bar-acts" style="padding:12px 16px">
+      ${f.estado === 'pendiente' ? `<button class="btn pri big" data-fest="facturada" data-fid="${esc(f.id)}">✓ Marcar como facturada</button>` : `<button class="btn big" data-fest="pendiente" data-fid="${esc(f.id)}">Volver a pendientes</button>`}
+      <button class="btn peligro big" data-fborrar="${esc(f.id)}">${ICON.trash}Descartar</button>
+    </div>
+    ${f.mensajes?.length ? `<details class="chats" style="margin:0 16px 16px"><summary>Ver mensajes del chat</summary><pre style="white-space:pre-wrap;font-size:13px">${esc(f.mensajes.join('\n'))}</pre></details>` : ''}
+    </div>
+    <div class="viewer">${srcBoleta(f) ? `<img ${srcBoleta(f)} alt="Boleta">` : '<p class="empty">Sin foto de la boleta.</p>'}</div></div>`;
+  engancharFacturas(() => (location.hash = f.estado === 'pendiente' ? '#/facturas' : '#/facturas/hechas'));
 }
 
 // ---------- Agregar a la pantalla de inicio (celu) ----------
@@ -913,7 +1054,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '19';
+const VERSION_APP = '20';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -937,7 +1078,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=19';
+          s.src = 'nube-web.js?v=20';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
@@ -945,7 +1086,12 @@ async function router() {
       }
       await cargaNube;
     }
+    if (!st.yo) st.yo = await api('/api/yo').catch(() => null);
+    const navF = document.getElementById('nav-fact');
+    if (navF) navF.hidden = !st.yo?.modulos?.facturas;
     if (h === '/') await vistaResumen();
+    else if (h === '/facturas' || h === '/facturas/hechas') await vistaFacturas(h === '/facturas/hechas' ? 'facturada' : 'pendiente');
+    else if (h.startsWith('/f/')) await vistaFactura(decodeURIComponent(h.slice(3)));
     else if (h === '/cuentas') await vistaCuentas();
     else if (h === '/todos') await vistaTodos();
     else if (h === '/ajustes') await vistaAjustes();
@@ -973,6 +1119,7 @@ window.addEventListener('nube-cambio', () => {
   const h = location.hash.replace(/^#/, '') || '/';
   if (h === '/' ) vistaResumen(true).catch(() => {});
   else if (h.startsWith('/c/')) vistaLista(decodeURIComponent(h.slice(3)), true).catch(() => {});
+  else if (h === '/facturas' || h === '/facturas/hechas') vistaFacturas(h === '/facturas' ? 'pendiente' : 'facturada', true).catch(() => {});
 });
 router();
 

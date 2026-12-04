@@ -20,7 +20,7 @@
       document.head.appendChild(s);
     });
 
-  const N = { usuario: null, uid: null, comprobantes: [], cuentas: [], cuentasAct: 0, estado: null, listo: false, esperas: [] };
+  const N = { usuario: null, uid: null, comprobantes: [], facturas: [], cuentas: [], cuentasAct: 0, estado: null, listo: false, esperas: [] };
   let db, auth, desuscribir = [];
 
   const listo = (async () => {
@@ -73,6 +73,13 @@
             if (!N.c2) (N.c2 = 1), uno();
           },
           () => !N.c2 && ((N.c2 = 1), uno())
+        ),
+        col('facturas').onSnapshot(
+          (s) => {
+            N.facturas = s.docs.map((d) => d.data());
+            avisarCambio();
+          },
+          () => {}
         ),
         ref('datos/estado').onSnapshot(
           (d) => {
@@ -202,6 +209,22 @@
     return p;
   };
 
+  window.nubeBoleta = async (id) => {
+    const k = 'boleta:' + id;
+    if (blobs.has(k)) return blobs.get(k);
+    const p = (async () => {
+      const x = (await ref('boletas/' + id).get()).data();
+      if (!x) throw new Error('Sin foto');
+      const bin = atob(x.b64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return new Blob([arr], { type: x.mime });
+    })();
+    blobs.set(k, p);
+    p.catch(() => blobs.delete(k));
+    return p;
+  };
+
   window.nubeLogin = async (usuario, clave) => {
     await listo;
     const email = String(usuario).trim().toLowerCase() + DOMINIO;
@@ -221,7 +244,23 @@
     const q = (k) => u.searchParams.get(k);
     const body = opts.body ? JSON.parse(opts.body) : {};
 
-    if (p === '/api/yo') return { usuario: N.usuario, nombre: N.usuario, admin: false, whatsapp: estadoWA(), cuentas: N.cuentas.length, nube: true, compu: compuPrendida(), compuNombre: N.estado?.compu || null };
+    if (p === '/api/facturas') return { items: N.facturas.slice().sort((a, b) => (b.ms || 0) - (a.ms || 0)), apagado: false };
+    if (p === '/api/facturas/estado') {
+      const f = N.facturas.find((x) => x.id === body.id);
+      if (f) f.estado = body.estado;
+      await ref('facturas/' + body.id).update({ estado: body.estado }).catch(() => {});
+      col('pedidos').add({ tipo: 'factura_estado', id: body.id, estado: body.estado, creado: Date.now(), hecho: false }).catch(() => {});
+      return { ok: true };
+    }
+    if (p === '/api/facturas/borrar') {
+      N.facturas = N.facturas.filter((x) => x.id !== body.id);
+      await ref('facturas/' + body.id).delete().catch(() => {});
+      await ref('boletas/' + body.id).delete().catch(() => {});
+      col('pedidos').add({ tipo: 'factura_borrar', id: body.id, creado: Date.now(), hecho: false }).catch(() => {});
+      return { ok: true };
+    }
+    if (p === '/api/facturas/revisar') return pedido({ tipo: 'factura_revisar' }, 60);
+    if (p === '/api/yo') return { modulos: (N.estado && N.estado.modulos) || { facturas: N.facturas.length > 0 }, usuario: N.usuario, nombre: N.usuario, admin: false, whatsapp: estadoWA(), cuentas: N.cuentas.length, nube: true, compu: compuPrendida(), compuNombre: N.estado?.compu || null };
     if (p === '/api/logout') {
       desuscribir.forEach((f) => f());
       await auth.signOut();

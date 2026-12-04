@@ -221,8 +221,9 @@ export async function subirCuentas(esp) {
 
 let ultimoEstado = new Map();
 let estadoExtra = () => ({});
+let moduloFacturas = null;
 async function subirEstado(esp, extra = {}) {
-  extra = { ...estadoExtra(), ...extra };
+  extra = { ...estadoExtra(esp), ...extra };
   const qrId = esp.qr ? esp.qr.slice(-24) : null;
   const firma = JSON.stringify([esp.estado, qrId, esp.codigo, esp.error, esp.cfg.whatsapp_numero, extra]);
   const prev = ultimoEstado.get(esp.id);
@@ -244,8 +245,9 @@ async function subirEstado(esp, extra = {}) {
 }
 
 // ---------- Ciclo: sube lo pendiente y atiende los pedidos de la app ----------
-export function iniciar({ espacios, log, acciones, intervalo = 6000, extraEstado = () => ({}) }) {
+export function iniciar({ espacios, log, acciones, intervalo = 6000, extraEstado = () => ({}), facturas = null }) {
   estadoExtra = extraEstado;
+  moduloFacturas = facturas;
   let corriendo = false;
   const vuelta = async () => {
     if (corriendo) return;
@@ -295,6 +297,11 @@ async function sincronizar(esp, { log, acciones }) {
     esp.nubePendientes.delete(h);
     if (++n >= 5) break;
   }
+  // 2b) Facturas (cada ~30 s, o enseguida si hubo un cambio)
+  await sincronizarFacturas(esp, log).catch((e) => {
+    if (esp.nubeFactErr !== e.message) log.warn(`[${esp.id}] Nube/Facturas: ${e.message}`);
+    esp.nubeFactErr = e.message;
+  });
   // 3) Estado de WhatsApp (QR incluido)
   await subirEstado(esp);
   // 4) Cuentas cambiadas desde la app web
@@ -353,4 +360,70 @@ export async function borrarComprobante(esp, hash) {
   await borrarDoc(esp, `comprobantes/${hash}`).catch(() => {});
   await borrarDoc(esp, `archivos/${hash}`).catch(() => {});
   esp.nubeArchivos?.delete(hash);
+}
+
+// ---------- Facturas ----------
+export function marcarFacturasCambio(esp) {
+  esp.nubeFactProxima = 0;
+}
+
+async function sincronizarFacturas(esp, log) {
+  if (!moduloFacturas || !moduloFacturas.activa(esp)) return;
+  if (Date.now() < (esp.nubeFactProxima || 0)) return;
+  esp.nubeFactProxima = Date.now() + 30 * 1000;
+  let lista;
+  try {
+    lista = await moduloFacturas.listar();
+  } catch {
+    return; // el programa Facturas está apagado: se deja lo que ya hay en la nube
+  }
+  esp.nubeFactErr = null;
+  const firmas = (esp.nubeFact ||= new Map());
+  const boletas = (esp.nubeBoletas ||= new Set());
+  if (!esp.nubeFactCargadas) {
+    // la primera vez, ver qué hay en la nube para no subir todo de nuevo ni dejar basura
+    const j = await pedir(esp, 'GET', 'facturas?pageSize=300&mask.fieldPaths=firma&mask.fieldPaths=tiene_boleta');
+    for (const d of j?.documents || []) {
+      const x = deCampos(d.fields);
+      const id = d.name.split('/').pop();
+      firmas.set(id, x.firma || '');
+      if (x.tiene_boleta) boletas.add(id);
+    }
+    esp.nubeFactCargadas = true;
+  }
+  const vivos = new Set();
+  let n = 0;
+  for (const f of lista) {
+    vivos.add(f.id);
+    const firma = JSON.stringify(f);
+    if (firmas.get(f.id) === firma) continue;
+    if (f.boleta && !boletas.has(f.id)) {
+      try {
+        const b = await moduloFacturas.boleta(f.boleta);
+        const out = await sharp(b.buffer).rotate().resize({ width: 1200, height: 2400, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 70 }).toBuffer();
+        if (out.length * 1.34 < MAX_DOC) {
+          await guardarDoc(esp, `boletas/${f.id}`, { mime: 'image/jpeg', b64: out.toString('base64') });
+          boletas.add(f.id);
+        }
+      } catch {
+        /* sin foto: se sube igual */
+      }
+    }
+    await guardarDoc(esp, `facturas/${f.id}`, { ...f, tiene_boleta: boletas.has(f.id), firma });
+    firmas.set(f.id, firma);
+    if (++n >= 15) {
+      esp.nubeFactProxima = 0; // quedan más: sigue en la próxima vuelta
+      break;
+    }
+  }
+  if (n < 15) {
+    for (const id of [...firmas.keys()]) {
+      if (vivos.has(id)) continue;
+      await borrarDoc(esp, `facturas/${id}`).catch(() => {});
+      await borrarDoc(esp, `boletas/${id}`).catch(() => {});
+      firmas.delete(id);
+      boletas.delete(id);
+    }
+  }
+  if (n) log.info(`[${esp.id}] ☁️ Facturas: ${n} subida(s)`);
 }

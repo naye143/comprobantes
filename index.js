@@ -25,6 +25,7 @@ import QRCode from 'qrcode';
 import sharp from 'sharp';
 import { PDFDocument } from 'pdf-lib';
 import * as nube from './nube.js';
+import * as facturas from './facturas.js';
 import Anthropic from '@anthropic-ai/sdk';
 import {
   makeWASocket,
@@ -1309,7 +1310,7 @@ function iniciarServidor() {
           return enviarJson(res, 401, { error: 'login' });
         }
         if (p === '/api/yo') {
-          return enviarJson(res, 200, { usuario: s.usuario, admin: Boolean(yo.admin), nombre: esp.cfg.nombre || s.usuario, whatsapp: esp.estado, cuentas: esp.cuentasCfg.cuentas.length });
+          return enviarJson(res, 200, { usuario: s.usuario, admin: Boolean(yo.admin), nombre: esp.cfg.nombre || s.usuario, whatsapp: esp.estado, cuentas: esp.cuentasCfg.cuentas.length, modulos: { facturas: tieneFacturas(esp) } });
         }
         if (p === '/api/actualizacion/instalar' && req.method === 'POST') {
           try {
@@ -1489,6 +1490,38 @@ function iniciarServidor() {
             'Content-Disposition': `inline; filename="${path.basename(ruta)}"`,
           });
           return res.end(buf);
+        }
+        // ---- Sección Facturas (solo si este usuario la tiene activada) ----
+        if (p.startsWith('/api/facturas')) {
+          if (!tieneFacturas(esp)) return enviarJson(res, 404, { error: 'La sección Facturas no está activada' });
+          try {
+            if (p === '/api/facturas') return enviarJson(res, 200, { items: await facturas.listar(), apagado: false });
+            if (p === '/api/facturas/estado' && req.method === 'POST') {
+              const { id, estado } = await leerCuerpo(req);
+              await facturas.cambiarEstado(String(id || ''), estado);
+              nube.marcarFacturasCambio(esp);
+              return enviarJson(res, 200, { ok: true });
+            }
+            if (p === '/api/facturas/borrar' && req.method === 'POST') {
+              const { id } = await leerCuerpo(req);
+              await facturas.borrar(String(id || ''));
+              nube.marcarFacturasCambio(esp);
+              return enviarJson(res, 200, { ok: true });
+            }
+            if (p === '/api/facturas/boleta') {
+              const b = await facturas.boleta(url.searchParams.get('f') || '');
+              res.writeHead(200, { 'Content-Type': b.mime, 'Cache-Control': 'private, max-age=86400' });
+              return res.end(b.buffer);
+            }
+            if (p === '/api/facturas/revisar' && req.method === 'POST') {
+              await facturas.revisarMes();
+              return enviarJson(res, 200, { ok: true });
+            }
+          } catch (e) {
+            if (p === '/api/facturas') return enviarJson(res, 200, { items: [], apagado: true });
+            return enviarJson(res, 502, { error: 'El programa Facturas no responde: ' + e.message });
+          }
+          return enviarJson(res, 404, { error: 'No existe' });
         }
         if (p === '/api/borrar' && req.method === 'POST') {
           const { hashes } = await leerCuerpo(req);
@@ -1780,6 +1813,20 @@ const accionesNube = {
       await vincularWhatsApp(esp, n);
       return {};
     }
+    if (p.tipo === 'factura_estado') {
+      await facturas.cambiarEstado(String(p.id || ''), p.estado);
+      nube.marcarFacturasCambio(esp);
+      return {};
+    }
+    if (p.tipo === 'factura_borrar') {
+      await facturas.borrar(String(p.id || ''));
+      nube.marcarFacturasCambio(esp);
+      return {};
+    }
+    if (p.tipo === 'factura_revisar') {
+      await facturas.revisarMes();
+      return {};
+    }
     if (p.tipo === 'borrar') return { borrados: await borrarComprobantes(esp, p.hashes) };
     if (p.tipo === 'actualizar') {
       const r = await buscarActualizacion({ instalar: true });
@@ -1792,6 +1839,19 @@ const accionesNube = {
     throw new Error('Pedido desconocido');
   },
 };
+
+// La sección Facturas se activa sola para la administradora si el programa Facturas está en esta compu
+const tieneFacturas = (esp) => Boolean(esp.cfg.modulos?.facturas);
+async function activarFacturasSiHay() {
+  if (!(await facturas.disponible())) return;
+  const admin = (await leerUsuarios()).find((x) => x.admin);
+  if (!admin) return;
+  const esp = await obtenerEspacio(admin.espacio);
+  if (esp.cfg.modulos?.facturas !== undefined) return; // ya decidido (activada o desactivada)
+  esp.cfg.modulos = { ...(esp.cfg.modulos || {}), facturas: true };
+  await esp.guardarConfig();
+  log.info(`[${esp.id}] Sección Facturas activada (el programa Facturas está en esta compu)`);
+}
 
 // Telegram ya no se usa: borra los archivos y datos que quedaban de eso (una sola vez, sin tocar nada más)
 // Borra comprobantes para siempre (de la compu y de la nube). No se vuelven a leer aunque lleguen de nuevo.
@@ -1933,7 +1993,14 @@ async function main() {
     throw e;
   }
   await fsp.writeFile(path.join(DATA_DIR, 'programa.pid'), String(process.pid)).catch(() => {});
-  nube.iniciar({ espacios, log, acciones: accionesNube, extraEstado: () => ({ actualizacion: estadoActualizacion.hay || null }) });
+  nube.iniciar({
+    espacios,
+    log,
+    acciones: accionesNube,
+    extraEstado: (esp) => ({ actualizacion: estadoActualizacion.hay || null, modulos: { facturas: tieneFacturas(esp) } }),
+    facturas: { activa: tieneFacturas, listar: facturas.listar, boleta: facturas.boleta },
+  });
+  activarFacturasSiHay().catch(() => {});
   iniciarActualizador();
 
   // Carga todos los espacios y conecta los WhatsApp que ya estaban vinculados

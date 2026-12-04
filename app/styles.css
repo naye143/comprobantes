@@ -158,6 +158,12 @@ select.btn { padding-right: 8px; max-width: 100%; }
 .aviso-nube { display:flex; flex-direction:column; gap:2px; padding:14px 16px; }
 .aviso-nube small { color: var(--tx2); font-size: 13px; }
 
+
+a.chip { text-decoration: none; display: inline-flex; align-items: center; }
+.lnk { background: none; border: 0; color: var(--acc); font: inherit; font-weight: 700; font-size: 13px; padding: 0 0 0 6px; cursor: pointer; }
+.nav a { min-width: 0; }
+@media (max-width: 959px) { .nav a { font-size: 11px; } }
+
 /* ---------- Compu: menú al costado y más espacio ---------- */
 @media (min-width: 960px) {
   html, body { background: var(--bg2); }
