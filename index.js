@@ -1849,7 +1849,7 @@ async function crearUsuario() {
       espacio = slug((await preguntar(rl, `Espacio de datos [${sugerido}] (Enter para aceptar): `)) || sugerido);
     }
     if (!ID_OK.test(espacio)) throw new Error('Espacio inválido');
-    const nombre = existe ? null : (await preguntar(rl, 'Nombre para mostrar (ej: Nayes, Padrino): ')).trim();
+    const nombre = existe ? null : (await preguntar(rl, 'Nombre para mostrar (ej: Juan Pérez): ')).trim();
     const c1 = await preguntar(rl, 'Contraseña (mínimo 8 caracteres): ', true);
     const c2 = await preguntar(rl, 'Repetí la contraseña: ', true);
     if (c1.length < 8) throw new Error('La contraseña necesita al menos 8 caracteres');

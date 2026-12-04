@@ -733,8 +733,8 @@ async function vistaUsuarios() {
       )
       .join('')}</div>
     <form class="form" id="fu"><h2 style="font-size:17px">Crear usuario</h2>
-      <div class="campo"><label for="nom">Nombre</label><input id="nom" required maxlength="40" placeholder="Ej: Padrino"></div>
-      <div class="campo"><label for="usr">Usuario</label><input id="usr" required autocapitalize="none" placeholder="Ej: padrino"><small>Sin espacios ni mayúsculas</small></div>
+      <div class="campo"><label for="nom">Nombre</label><input id="nom" required maxlength="40" placeholder="Ej: Juan Pérez"></div>
+      <div class="campo"><label for="usr">Usuario</label><input id="usr" required autocapitalize="none" placeholder="Ej: juanperez"><small>Sin espacios ni mayúsculas</small></div>
       <div class="campo"><label for="clave">Contraseña</label><input id="clave" type="password" minlength="8" autocomplete="new-password" required><small>Mínimo 8. Después la puede cambiar desde su app.</small></div>
       <button class="btn pri big" type="submit">Crear usuario</button></form>`;
   const v = (x) => document.getElementById(x).value;
@@ -1130,7 +1130,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '25';
+const VERSION_APP = '26';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1154,7 +1154,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=25';
+          s.src = 'nube-web.js?v=26';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
