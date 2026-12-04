@@ -1931,7 +1931,7 @@ async function agrandarAtajo() {
 }
 
 async function limpiarTelegram() {
-  for (const f of ['2-VER-IDS-TELEGRAM.bat', '3-CREAR-TEMAS-TELEGRAM.bat', '4-CREAR-USUARIO.bat']) await fsp.rm(path.join(APP_ROOT, f), { force: true }).catch(() => {});
+  for (const f of ['2-VER-IDS-TELEGRAM.bat', '3-CREAR-TEMAS-TELEGRAM.bat', '4-CREAR-USUARIO.bat', '1-INICIAR.bat', 'Abrir app de comprobantes.url']) await fsp.rm(path.join(APP_ROOT, f), { force: true }).catch(() => {});
   const k = leerClavesGuardadas();
   if (k.telegram) {
     delete k.telegram;
