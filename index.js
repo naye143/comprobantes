@@ -270,9 +270,23 @@ class Espacio {
 
 async function obtenerEspacio(id) {
   if (!ID_OK.test(id)) throw new Error('Nombre de espacio inválido');
-  if (!espacios.has(id)) espacios.set(id, await new Espacio(id).cargar());
-  return espacios.get(id);
+  if (espacios.has(id)) return espacios.get(id);
+  // Si dos partes del programa lo piden a la vez, las dos reciben el mismo (no dos copias)
+  if (!cargandoEspacios.has(id)) {
+    cargandoEspacios.set(
+      id,
+      new Espacio(id)
+        .cargar()
+        .then((e) => {
+          espacios.set(id, e);
+          return e;
+        })
+        .finally(() => cargandoEspacios.delete(id))
+    );
+  }
+  return cargandoEspacios.get(id);
 }
+const cargandoEspacios = new Map();
 
 // Pasa los datos del sistema viejo (un solo usuario) al espacio "nayes", una sola vez.
 async function migrarDatosViejos() {
