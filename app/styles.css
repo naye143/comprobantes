@@ -199,3 +199,5 @@ select.btn { padding-right: 8px; max-width: 100%; }
   .toast { bottom: 28px; left: calc(50% + 120px); }
   .warn-i small { white-space: normal; }
 }
+
+.acts .btn.peligro { padding: 0 11px; margin-left: auto; }

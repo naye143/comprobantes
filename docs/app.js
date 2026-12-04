@@ -50,6 +50,7 @@ const ICON = {
   back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>',
   share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7"/><path d="M12 3v12M7 8l5-5 5 5"/></svg>',
   down: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5"/><path d="M5 20h14"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
 };
 
 function toast(msg) {
@@ -248,7 +249,7 @@ function tarjeta(i) {
       <div class="acts">
         ${i.tiene_archivo ? `<button class="btn pri" data-share="${i.hash}">${ICON.share}Compartir</button>` : ''}
         <a class="btn" href="#/v/${i.hash}">${i.revisar ? 'Asignar' : 'Ver'}</a>
-        ${i.descartado ? `<button class="btn peligro" data-borrar="${i.hash}">Eliminar</button>` : ''}
+        <button class="btn peligro" data-borrar="${i.hash}" aria-label="Eliminar">${ICON.trash}</button>
       </div>
     </div></article>`;
 }
@@ -259,7 +260,7 @@ function engancharCompartir(items, alBorrar) {
   );
   $app.querySelectorAll('[data-borrar]').forEach((b) =>
     b.addEventListener('click', async () => {
-      if (!confirm('¿Eliminar este archivo para siempre?')) return;
+      if (!confirm('¿Eliminar este comprobante para siempre? Se borra de la compu y del celu.')) return;
       if (await borrar([b.dataset.borrar])) (alBorrar || router)();
     })
   );
@@ -372,11 +373,11 @@ async function vistaDetalle(hash) {
       ${fila('Aviso', i.aviso)}
     </div></div>
     <div class="viewer">${visor}</div></div>
-    ${i.descartado || i.revisar ? '<div style="padding:16px"><button class="btn peligro big" id="eliminar" style="width:100%">Eliminar (no es un comprobante)</button></div>' : ''}`;
+    <div style="padding:16px"><button class="btn peligro big" id="eliminar" style="width:100%">${ICON.trash}Eliminar</button></div>`;
   document.getElementById('volver').addEventListener('click', () => (history.length > 1 ? history.back() : (location.hash = '#/')));
   document.getElementById('sh')?.addEventListener('click', () => compartir(i));
   document.getElementById('eliminar')?.addEventListener('click', async () => {
-    if (!confirm('¿Eliminar este archivo para siempre?')) return;
+    if (!confirm('¿Eliminar este comprobante para siempre? Se borra de la compu y del celu.')) return;
     if (await borrar([i.hash])) history.length > 1 ? history.back() : (location.hash = '#/c/revisar');
   });
   document.getElementById('cta').addEventListener('change', async (e) => {
@@ -911,6 +912,22 @@ async function compartir(i) {
 }
 
 // ---------- Router ----------
+// Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
+const VERSION_APP = '19';
+(async () => {
+  try {
+    const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
+    if (v && v !== VERSION_APP && sessionStorage.getItem('recargado') !== v) {
+      sessionStorage.setItem('recargado', v);
+      if (window.caches) for (const k of await caches.keys()) await caches.delete(k);
+      const regs = (await navigator.serviceWorker?.getRegistrations?.()) || [];
+      for (const r of regs) await r.update().catch(() => {});
+      location.reload();
+    }
+  } catch {
+    /* sin internet: sigue con lo que tiene */
+  }
+})();
 let cargaNube = null;
 async function router() {
   const h = location.hash.replace(/^#/, '') || '/';
@@ -920,7 +937,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=4';
+          s.src = 'nube-web.js?v=19';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
