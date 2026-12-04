@@ -1311,7 +1311,7 @@ function iniciarServidor() {
         await fsp.rm(MUDADO_PATH, { force: true }).catch(() => {});
         log.info(`📦 Mudanza recibida (${Math.round(total / 1024)} KB). Reiniciando para arrancar con esos datos…`);
         enviarJson(res, 200, { ok: true });
-        setTimeout(() => process.exit(0), 1500); // Railway lo vuelve a arrancar solo
+        setTimeout(() => process.exit(1), 1500); // Railway lo vuelve a arrancar solo (sale con 1 para que lo reinicie)
         return;
       }
       // Olvidé mi contraseña: solo desde la misma compu donde corre el programa
@@ -1762,7 +1762,7 @@ function reiniciarPrograma() {
       // Arranca uno nuevo que espera a que este cierre (reintenta mientras el puerto siga ocupado)
       spawn(process.execPath, ['index.js'], { cwd: APP_ROOT, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, NAYES_REINICIO: '1' } }).unref();
     }
-    process.exit(0); // en el servidor (systemd) se reinicia solo
+    process.exit(process.platform === 'win32' ? 0 : 1); // en el servidor (Railway) se reinicia solo
   }, 1500);
 }
 
