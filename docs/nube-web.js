@@ -277,6 +277,16 @@
       if (!c) throw new Error('No existe');
       return aVista(c);
     }
+    if (p === '/api/borrar') {
+      const hs = (body.hashes || []).slice(0, 500);
+      for (const h of hs) {
+        await ref('comprobantes/' + h).delete().catch(() => {});
+        await ref('archivos/' + h).delete().catch(() => {});
+      }
+      // la compu también lo borra (si está apagada, cuando se prenda)
+      col('pedidos').add({ tipo: 'borrar', hashes: hs, creado: Date.now(), hecho: false }).catch(() => {});
+      return { ok: true, borrados: hs.length };
+    }
     if (p === '/api/asignar') {
       const valida = ['desconocidos', 'descartados'].includes(body.cuenta) || N.cuentas.some((x) => x.id === body.cuenta);
       if (!valida) throw new Error('Cuenta inválida');

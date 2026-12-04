@@ -248,14 +248,31 @@ function tarjeta(i) {
       <div class="acts">
         ${i.tiene_archivo ? `<button class="btn pri" data-share="${i.hash}">${ICON.share}Compartir</button>` : ''}
         <a class="btn" href="#/v/${i.hash}">${i.revisar ? 'Asignar' : 'Ver'}</a>
+        ${i.descartado ? `<button class="btn peligro" data-borrar="${i.hash}">Eliminar</button>` : ''}
       </div>
     </div></article>`;
 }
 
-function engancharCompartir(items) {
+function engancharCompartir(items, alBorrar) {
   $app.querySelectorAll('[data-share]').forEach((b) =>
     b.addEventListener('click', () => compartir(items.find((x) => x.hash === b.dataset.share)))
   );
+  $app.querySelectorAll('[data-borrar]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      if (!confirm('¿Eliminar este archivo para siempre?')) return;
+      if (await borrar([b.dataset.borrar])) (alBorrar || router)();
+    })
+  );
+}
+async function borrar(hashes) {
+  try {
+    const r = await postJson('/api/borrar', { hashes });
+    toast(r.borrados === 1 ? 'Eliminado' : `Eliminados: ${r.borrados}`);
+    return true;
+  } catch (e) {
+    toast('No se pudo eliminar: ' + e.message);
+    return false;
+  }
 }
 
 async function vistaLista(cuentaId, silencioso) {
@@ -274,7 +291,8 @@ async function vistaLista(cuentaId, silencioso) {
       .map((p) => `<button class="chip" data-p="${p}" aria-pressed="${p === st.periodo}">${PERIODOS[p]}</button>`)
       .join('')}</div>`}
     <p class="resumen-lista">${items.length} ${esDesc ? 'archivo' : 'comprobante'}${items.length === 1 ? '' : 's'}${esRev || esDesc ? '' : ' · ' + plata(total)}</p>
-    ${esDesc ? '<p class="resumen-lista">Fotos y archivos que no son comprobantes de pago (productos, tickets, remitos…). Si alguno sí era, abrilo y asignale la cuenta.</p>' : ''}
+    ${esDesc ? `<p class="resumen-lista">Fotos y archivos que no son comprobantes de pago (productos, tickets, remitos…). Si alguno sí era, abrilo y asignale la cuenta.</p>
+      ${items.length ? `<div style="padding:10px 16px 0"><button class="btn peligro" id="borrar-todo">Eliminar todas (${items.length})</button></div>` : ''}` : ''}
     <div class="list">${items.map(tarjeta).join('') || `<p class="empty">${esRev ? '✓ No hay nada para revisar.' : esDesc ? 'No hay nada descartado.' : 'No hay comprobantes en este período.'}</p>`}</div>
     ${esRev ? '<p style="text-align:center;padding:0 16px 24px"><a href="#/c/descartados" style="font-size:14px;font-weight:600">Ver fotos descartadas (no eran comprobantes)</a></p>' : ''}`;
   $app.querySelectorAll('.chip').forEach((b) =>
@@ -283,7 +301,11 @@ async function vistaLista(cuentaId, silencioso) {
       vistaLista(cuentaId);
     })
   );
-  engancharCompartir(items);
+  engancharCompartir(items, () => vistaLista(cuentaId));
+  document.getElementById('borrar-todo')?.addEventListener('click', async () => {
+    if (!confirm(`¿Eliminar las ${items.length} para siempre? Revisá antes que ninguna sea un comprobante.`)) return;
+    if (await borrar(items.map((i) => i.hash))) vistaLista(cuentaId);
+  });
   auto((s) => vistaLista(cuentaId, s));
 }
 
@@ -349,9 +371,14 @@ async function vistaDetalle(hash) {
       ${fila('Lo mandó', i.remitente)}
       ${fila('Aviso', i.aviso)}
     </div></div>
-    <div class="viewer">${visor}</div></div>`;
+    <div class="viewer">${visor}</div></div>
+    ${i.descartado || i.revisar ? '<div style="padding:16px"><button class="btn peligro big" id="eliminar" style="width:100%">Eliminar (no es un comprobante)</button></div>' : ''}`;
   document.getElementById('volver').addEventListener('click', () => (history.length > 1 ? history.back() : (location.hash = '#/')));
   document.getElementById('sh')?.addEventListener('click', () => compartir(i));
+  document.getElementById('eliminar')?.addEventListener('click', async () => {
+    if (!confirm('¿Eliminar este archivo para siempre?')) return;
+    if (await borrar([i.hash])) history.length > 1 ? history.back() : (location.hash = '#/c/revisar');
+  });
   document.getElementById('cta').addEventListener('change', async (e) => {
     try {
       await postJson('/api/asignar', { hash: i.hash, cuenta: e.target.value });
@@ -893,7 +920,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=3';
+          s.src = 'nube-web.js?v=4';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);

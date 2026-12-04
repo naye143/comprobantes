@@ -346,3 +346,11 @@ export async function cambiarClave(esp, nueva) {
   esp.nube.vence = Date.now() + Number(r.expiresIn || 3600) * 1000;
   await fsp.writeFile(archivoSesion(esp), JSON.stringify({ usuario: esp.nube.usuario, uid: esp.nube.uid, refreshToken: esp.nube.refreshToken }), { mode: 0o600 });
 }
+
+export async function borrarComprobante(esp, hash) {
+  if (!esp.nube) return;
+  esp.nubePendientes?.delete(hash);
+  await borrarDoc(esp, `comprobantes/${hash}`).catch(() => {});
+  await borrarDoc(esp, `archivos/${hash}`).catch(() => {});
+  esp.nubeArchivos?.delete(hash);
+}

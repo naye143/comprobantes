@@ -223,6 +223,10 @@ class Espacio {
   }
   aplicar(r) {
     if (!r || !r.hash) return;
+    if (r.tipo === 'borrar') {
+      this.comprobantes.delete(r.hash);
+      return;
+    }
     if (r.tipo === 'reasignar') {
       const c = this.comprobantes.get(r.hash);
       if (c) Object.assign(c, { destino: r.destino, motivo: r.destino === 'descartados' ? c.motivo : null, reasignado: true });
@@ -1486,6 +1490,10 @@ function iniciarServidor() {
           });
           return res.end(buf);
         }
+        if (p === '/api/borrar' && req.method === 'POST') {
+          const { hashes } = await leerCuerpo(req);
+          return enviarJson(res, 200, { ok: true, borrados: await borrarComprobantes(esp, hashes) });
+        }
         if (p === '/api/asignar' && req.method === 'POST') {
           const { hash, cuenta } = await leerCuerpo(req);
           const c = esp.comprobantes.get(String(hash || ''));
@@ -1772,6 +1780,7 @@ const accionesNube = {
       await vincularWhatsApp(esp, n);
       return {};
     }
+    if (p.tipo === 'borrar') return { borrados: await borrarComprobantes(esp, p.hashes) };
     if (p.tipo === 'actualizar') {
       const r = await buscarActualizacion({ instalar: true });
       return { instalada: Boolean(r.instalada) };
@@ -1785,6 +1794,24 @@ const accionesNube = {
 };
 
 // Telegram ya no se usa: borra los archivos y datos que quedaban de eso (una sola vez, sin tocar nada más)
+// Borra comprobantes para siempre (de la compu y de la nube). No se vuelven a leer aunque lleguen de nuevo.
+async function borrarComprobantes(esp, hashes) {
+  let n = 0;
+  for (const h of [...new Set((hashes || []).map(String))].slice(0, 500)) {
+    const c = esp.comprobantes.get(h);
+    if (!c) continue;
+    if (c.rutaLocal) {
+      const ruta = path.resolve(c.rutaLocal);
+      if (ruta.startsWith(path.resolve(esp.archivosDir) + path.sep)) await fsp.rm(ruta, { force: true }).catch(() => {});
+    }
+    await esp.registrar({ tipo: 'borrar', hash: h });
+    await nube.borrarComprobante(esp, h).catch(() => {});
+    n++;
+  }
+  if (n) log.info(`[${esp.id}] Se borraron ${n} archivo(s)`);
+  return n;
+}
+
 // Cuando se carga o cambia una cuenta, los de "Revisar" que ahora coinciden se ordenan solos (sin gastar Claude)
 async function reclasificar(esp) {
   let n = 0;
