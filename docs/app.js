@@ -218,20 +218,9 @@ function vistaPro() {
   marcarTab('facturas');
   clearInterval(st.timer);
   $app.innerHTML = `<div class="plan-pro">
-    <span class="pro" style="font-size:12px;margin:0">PLAN PRO</span>
-    <h1>Facturación inteligente</h1>
-    <p style="color:var(--tx2);margin:0">Detectamos automáticamente en tu WhatsApp a los clientes que solicitan factura y te entregamos cada pedido con los datos listos para emitirla.</p>
-    <ul>
-      <li>Detección automática de pedidos, incluso con solo el ticket, el tipo de factura o el CUIT</li>
-      <li>Razón social, CUIT, condición frente al IVA y monto en un solo lugar</li>
-      <li>Validación del CUIT antes de facturar</li>
-      <li>Seguimiento de pendientes y facturadas</li>
-      <li>Precisión que mejora con el uso</li>
-    </ul>
-    <p style="font-weight:600;margin:0 0 14px">Disponible en el plan Pro.</p>
-    <a class="btn pri big" style="display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;width:100%;max-width:340px" href="https://wa.me/5491176527325?text=${encodeURIComponent('Hola! Quiero activar el plan Pro de Facturación inteligente.')}" target="_blank" rel="noopener">
-      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="currentColor"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm5.3 14.1c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3.3-.7-2.8-1.1-4.6-4-4.7-4.1-.1-.2-1.1-1.5-1.1-2.9s.7-2.1 1-2.4c.3-.3.6-.3.8-.3h.6c.2 0 .4 0 .6.5l.8 2c.1.2.1.4 0 .5l-.3.5-.4.4c-.1.1-.3.3-.1.6.2.3.8 1.3 1.7 2.1 1.1 1 2.1 1.3 2.4 1.5.3.1.5.1.6-.1l.9-1c.2-.3.4-.2.6-.1l1.9.9c.3.1.5.2.5.3.1.2.1.7-.1 1.3Z"/></svg>
-      Para activarlo, comunicate acá</a>
+    <h1>Facturas no está activada</h1>
+    <p style="color:var(--tx2);margin:0 0 18px">Esta sección todavía no está disponible en tu cuenta.</p>
+    <a class="btn pri big" style="display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;width:100%;max-width:340px" href="https://wa.me/5491176527325?text=${encodeURIComponent('Hola! Quiero activar Facturas en la app de comprobantes.')}" target="_blank" rel="noopener">Para activarla, comunicate acá</a>
   </div>`;
 }
 async function vistaFactura(id) {
@@ -1165,7 +1154,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '30';
+const VERSION_APP = '31';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1189,7 +1178,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=30';
+          s.src = 'nube-web.js?v=31';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
@@ -1199,9 +1188,7 @@ async function router() {
     }
     if (!st.yo) st.yo = await api('/api/yo').catch(() => null);
     const navF = document.getElementById('nav-fact');
-    if (navF) navF.hidden = false;
-    const proF = document.getElementById('pro-f');
-    if (proF) proF.hidden = Boolean(st.yo?.modulos?.facturas);
+    if (navF) navF.hidden = !st.yo?.modulos?.facturas;
     if (h === '/') await vistaResumen();
     else if (h === '/facturas' || h === '/facturas/hechas') await vistaFacturas(h === '/facturas/hechas' ? 'facturada' : 'pendiente');
     else if (h.startsWith('/f/')) await vistaFactura(decodeURIComponent(h.slice(3)));
