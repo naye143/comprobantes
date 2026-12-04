@@ -246,6 +246,15 @@ class Espacio {
       if (c) Object.assign(c, { destino: r.destino, motivo: r.destino === 'descartados' ? c.motivo : null, reasignado: true });
       return;
     }
+    // Si el archivo se guardó en otra compu (antes de la mudanza), se busca en la carpeta "archivos" de acá
+    if (r.rutaLocal && !fs.existsSync(r.rutaLocal)) {
+      const partes = String(r.rutaLocal).split(/[\\/]+/);
+      const i = partes.lastIndexOf('archivos');
+      if (i >= 0) {
+        const nueva = path.join(this.archivosDir, ...partes.slice(i + 1));
+        if (fs.existsSync(nueva)) r.rutaLocal = nueva;
+      }
+    }
     this.comprobantes.set(r.hash, r);
   }
   async registrar(entrada) {

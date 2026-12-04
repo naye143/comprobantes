@@ -563,7 +563,7 @@ async function vistaDetalle(hash) {
   const linea = (o) => (o ? [o.titular, o.banco_o_billetera, o.alias, o.cbu_cvu, o.cuit_cuil].filter(Boolean).join(' · ') : '');
   const esPdf = i.mime === 'application/pdf';
   const visor = !i.tiene_archivo
-    ? `<p class="empty">${NUBE ? 'Este archivo quedó solo en la compu (es muy pesado para la nube).' : 'El archivo no está guardado en esta compu.'}</p>`
+    ? `<p class="empty">${NUBE ? 'La foto de este comprobante no está disponible.' : 'El archivo no está guardado en esta compu.'}</p>`
     : esPdf
       ? `<iframe ${srcArch(i.hash)} title="Comprobante PDF"></iframe>`
       : `<img ${srcArch(i.hash)} alt="Comprobante de ${esc(plata(i.monto, i.moneda))}">`;
@@ -1154,7 +1154,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '31';
+const VERSION_APP = '32';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1178,7 +1178,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=31';
+          s.src = 'nube-web.js?v=32';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
