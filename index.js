@@ -63,6 +63,8 @@ const CFG = {
   precioFuerteIn: num(env.PRECIO_FUERTE_INPUT_MTOK, 2),
   precioFuerteOut: num(env.PRECIO_FUERTE_OUTPUT_MTOK, 10),
   limiteDiarioUsd: num(env.LIMITE_DIARIO_USD, 1), // por usuario
+  // Opcional: clave de administrador (sk-ant-admin...) para leer el gasto real de la cuenta de Anthropic
+  adminKey: env.ANTHROPIC_ADMIN_KEY || '',
 
 
   ignorarGrupos: bool(env.IGNORAR_GRUPOS, true),
@@ -133,6 +135,37 @@ const lista = (v) => (Array.isArray(v) ? v : v ? [v] : []).filter(Boolean);
 const escHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const hoy = () => new Date().toISOString().slice(0, 10);
+
+// ---------- Gasto real de la cuenta de Anthropic (opcional, con ANTHROPIC_ADMIN_KEY) ----------
+// Lee el costo por día de los últimos 31 días desde la API de uso y costos y lo deja en
+// gastoReal para que suba con el estado a la nube. Es el total de la organización (todas las apps).
+const gastoReal = { dias: null, refrescado: null, leido: null, error: null };
+async function leerGastoReal() {
+  if (!CFG.adminKey) return;
+  // Por hora, para que entre también lo de hoy (el máximo son 31 días = 744 filas)
+  const fin = new Date();
+  fin.setUTCMinutes(0, 0, 0);
+  const inicio = new Date(fin.getTime() - 31 * 864e5);
+  const qs = new URLSearchParams({ starting_at: inicio.toISOString().replace('.000', ''), ending_at: fin.toISOString().replace('.000', ''), time_bucket_width: '1h', order_by: 'time', limit: '1000' });
+  try {
+    const res = await fetch(`https://api.anthropic.com/v1/organizations/analytics/cost?${qs}`, {
+      headers: { 'x-api-key': CFG.adminKey, 'anthropic-version': '2026-10-21', 'anthropic-beta': 'analytics-usage-cost-2026-08-24' },
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j?.error?.message || `HTTP ${res.status}`);
+    const dias = {};
+    for (const r of j.data || []) {
+      const d = String(r.starting_at).slice(0, 10);
+      dias[d] = +((dias[d] || 0) + Number(r.cost?.amount || 0) / 100).toFixed(6); // viene en centavos
+    }
+    Object.assign(gastoReal, { dias, refrescado: j.data_refreshed_at || null, leido: Date.now(), error: null });
+    if (j.has_more) log.warn('Gasto real de Anthropic: hay más filas de las que se leyeron');
+    log.info(`Gasto real de Anthropic: US$ ${Object.values(dias).reduce((a, b) => a + b, 0).toFixed(4)} en 31 días`);
+  } catch (e) {
+    gastoReal.error = e.message;
+    log.warn(`No se pudo leer el gasto real de Anthropic (${e.message})`);
+  }
+}
 const asegurarDir = (d) => fsp.mkdir(d, { recursive: true });
 
 function formatearMonto(monto, moneda) {
@@ -296,7 +329,7 @@ class Espacio {
       const t = this.procesados.gastoTipo?.[d] || {};
       dias[d] = { total: +total.toFixed(5), comprobantes: +(t.comprobantes || 0).toFixed(5), facturas: +(t.facturas || 0).toFixed(5) };
     }
-    return { limiteDiario: CFG.limiteDiarioUsd, dias };
+    return { limiteDiario: CFG.limiteDiarioUsd, dias, real: gastoReal.dias ? gastoReal : null };
   }
   vinculado() {
     try {
@@ -2263,6 +2296,10 @@ async function main() {
     throw e;
   }
   await fsp.writeFile(path.join(DATA_DIR, 'programa.pid'), String(process.pid)).catch(() => {});
+  if (CFG.adminKey) {
+    leerGastoReal();
+    setInterval(leerGastoReal, 60 * 60 * 1000).unref?.();
+  }
   if (!mudado) nube.iniciar({
     espacios,
     log,
