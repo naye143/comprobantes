@@ -248,7 +248,7 @@ Leé TODO lo que se habló ese día. Si parece que el cliente está recordando o
 7. telefono: el teléfono del chat que te paso, salvo que el cliente indique otro.
 8. ya_facturada: true si DESPUÉS del pedido el LOCAL ya mandó la factura (un PDF de factura electrónica, una imagen de factura, o "te mando la factura"). Un PRESUPUESTO, remito, lista de precios o cuenta de calculadora NO es la factura. Si no estás segura, false.
 9. imagen_boleta: número de la foto que es el ticket/boleta (1, 2, 3...). Si ninguna, 0.
-10. es_seguro: true si estás segura de pidio_factura; false si hay dudas (foto borrosa, número que podría ser DNI o teléfono, CUIT sin contexto, mensaje ambiguo).
+10. es_seguro: true si estás segura de pidio_factura (la foto de un ticket o boleta del local ya alcanza para estar segura: todos los tickets dicen "Documento NO válido como factura", eso es normal); false si hay dudas (foto borrosa, número que podría ser DNI o teléfono, CUIT sin contexto, mensaje ambiguo).
 11. motivo_duda: si es_seguro es false, la duda en una frase corta y simple. Si no, "".
 No inventes datos.`;
 
@@ -323,7 +323,8 @@ async function analizarChat(esp, jid, opts = {}) {
   const lim = Date.now() - 30 * 60 * 1000;
   const existente = opts.dia
     ? lista.find((x) => x.chat_id === jid && Math.abs(new Date(x.creado_en).getTime() - opts.dia) < DIA)
-    : lista.find((x) => x.chat_id === jid && x.estado === 'pendiente' && new Date(x.actualizado_en || x.creado_en).getTime() >= lim);
+    : lista.find((x) => x.chat_id === jid && x.estado === 'pendiente' && new Date(x.actualizado_en || x.creado_en).getTime() >= lim) ||
+      (montoN(r.monto_total) && lista.find((x) => x.chat_id === jid && x.estado === 'pendiente' && montoN(x.monto_total) === montoN(r.monto_total) && Date.now() - new Date(x.creado_en).getTime() < 3 * DIA));
   if (existente) {
     if (!dudoso) existente.motivo_duda = '';
     for (const [k, v] of Object.entries(datos)) if (v !== null && v !== undefined && v !== '' && v !== 'No especificado') existente[k] = v;
@@ -349,6 +350,47 @@ export function revisarMesFondo(esp) {
 }
 
 // "Revisar el mes": vuelve a mirar los chats de este mes que tienen señales de pedido y todavía no tienen uno
+const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
+const montoN = (m) => String(m || '').trim().replace(/[.,]\d{1,2}$/, '').replace(/\D/g, '');
+
+// Le pide al celu los mensajes viejos de UN chat (de a 50, hasta llegar a la fecha "desde")
+async function traerHistorial(esp, jid, desde) {
+  if (!ctx?.pedirHistorial) return;
+  const f = cargar(esp);
+  for (let vuelta = 0; vuelta < 5; vuelta++) {
+    const msgs = f.chats[jid]?.msgs || [];
+    const viejo = msgs[0];
+    if (viejo && viejo.ts < desde) return;
+    const antes = msgs.length;
+    const ancla = viejo ? { key: { remoteJid: jid, id: viejo.id, fromMe: Boolean(viejo.local) }, ts: viejo.ts } : null;
+    const ok = await ctx.pedirHistorial(esp, jid, ancla).catch(() => false);
+    if (!ok) return;
+    for (let k = 0; k < 25 && (f.chats[jid]?.msgs?.length || 0) === antes; k++) await dormir(1000);
+    if ((f.chats[jid]?.msgs?.length || 0) === antes) return; // no llegó nada más
+    await dormir(2000);
+  }
+}
+
+// Junta pedidos repetidos (mismo chat, mismo monto, pocos días de diferencia)
+function juntarRepetidos(esp) {
+  const lista = cargar(esp).datos.facturas;
+  let n = 0;
+  for (let i = lista.length - 1; i >= 0; i--) {
+    const b = lista[i];
+    if (b.estado !== 'pendiente' || !montoN(b.monto_total)) continue;
+    const a = lista.find((x, j) => j !== i && x.chat_id === b.chat_id && montoN(x.monto_total) === montoN(b.monto_total) && Math.abs(new Date(x.creado_en) - new Date(b.creado_en)) < 3 * DIA && new Date(x.creado_en) <= new Date(b.creado_en));
+    if (!a) continue;
+    for (const [k, v] of Object.entries(b)) if (['id', 'creado_en', 'estado'].indexOf(k) < 0 && v && !a[k]) a[k] = v;
+    if (b.dudoso === false) {
+      a.dudoso = false;
+      a.motivo_duda = '';
+    }
+    lista.splice(i, 1);
+    n++;
+  }
+  return n;
+}
+
 export async function revisarMes(esp) {
   const f = cargar(esp);
   const ini = new Date();
@@ -385,14 +427,42 @@ export async function revisarMes(esp) {
     try {
       const chica = await sharp(b).rotate().resize({ width: 1400, height: 2400, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer();
       const archivo = `${g.ts}_${String(g.id).replace(/[^\w-]/g, '').slice(0, 30)}.jpg`;
+      const dia0 = new Date(g.ts);
+      dia0.setHours(0, 0, 0, 0);
+      await traerHistorial(esp, g.jid, dia0.getTime() - DIA);
       await analizarChat(esp, g.jid, { dia: g.ts, nombre: g.nombre, extra: [{ archivo, b: chica, ts: g.ts }] });
       fotos++;
     } catch (e) {
       ctx.log.warn(`[${esp.id}] Facturas: no se pudo revisar una foto (${e.message})`);
     }
   }
+  // Pedidos de este mes que se anotaron solo por la foto: trae los mensajes de ese día y los completa
+  const completados = (f.datos.completados ||= {});
+  let comp = 0;
+  for (const x of [...f.datos.facturas]) {
+    if (x.estado !== 'pendiente' || completados[x.id] || !x.chat_id || x.chat_id.endsWith('@g.us')) continue;
+    const t = new Date(x.creado_en).getTime();
+    if (!(t >= ini.getTime() - 5 * DIA)) continue;
+    if (Array.isArray(x.mensajes) && x.mensajes.length && !x.dudoso) continue;
+    completados[x.id] = 1;
+    const dia0 = new Date(t);
+    dia0.setHours(0, 0, 0, 0);
+    try {
+      await traerHistorial(esp, x.chat_id, dia0.getTime() - DIA);
+      const extra = [];
+      if (x.boleta) {
+        const b = await fsp.readFile(path.join(dirBoletas(esp), path.basename(x.boleta))).catch(() => null);
+        if (b) extra.push({ archivo: x.boleta, b, ts: t });
+      }
+      await analizarChat(esp, x.chat_id, { dia: t, extra });
+      comp++;
+    } catch (e) {
+      ctx.log.warn(`[${esp.id}] Facturas: no se pudo completar un pedido (${e.message})`);
+    }
+  }
+  const rep = juntarRepetidos(esp);
   guardar(esp);
-  ctx.log.info(`[${esp.id}] 🧾 Revisión del mes: ${n} chat(s) y ${fotos} foto(s) revisadas`);
+  ctx.log.info(`[${esp.id}] 🧾 Revisión del mes: ${n} chat(s), ${fotos} foto(s), ${comp} pedido(s) completados con el chat, ${rep} repetido(s) juntados`);
   return { revisados: n + fotos };
 }
 

@@ -2152,6 +2152,17 @@ async function main() {
       }
       return out;
     },
+    // Pide al celu los mensajes viejos de un solo chat (para Facturas). Devuelve false si no se puede
+    pedirHistorial: async (esp, jid, ancla) => {
+      if (!esp.sock) return false;
+      if (!ancla) {
+        if (!esp.chats) esp.chats = await leerJson(path.join(esp.dir, 'chats.json'), {});
+        ancla = esp.chats[jid]?.nuevo;
+      }
+      if (!ancla?.key?.id) return false;
+      await esp.sock.fetchMessageHistory(50, ancla.key, ancla.ts);
+      return true;
+    },
     // true si esa foto ya se leyó como comprobante de pago (no es un ticket)
     esComprobante: (esp, buffer) => {
       const h = esp.procesados.hashes[sha256(buffer)];
