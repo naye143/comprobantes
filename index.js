@@ -828,7 +828,7 @@ async function releer(esp, horas) {
     for (let vuelta = 0; vuelta < 2 && esp.sock && CFG.pedirHistorialAlCelu; vuelta++) {
       const pedir = Object.entries(esp.chats)
         .filter(([jid, c]) => {
-          if (jid.endsWith('@g.us') && CFG.ignorarGrupos) return false;
+          if (jid.endsWith('@g.us') && CFG.ignorarGrupos && !(esp.cfg.gruposLeer || []).includes(jid)) return false;
           if (!c.nuevo || c.nuevo.ts < desde) return false; // sin movimiento en ese tiempo
           return vuelta === 0 || (c.viejo && c.viejo.ts > desde && c.viejo.ts !== c.pedidoDesde); // falta más para atrás
         })
@@ -1010,6 +1010,25 @@ function anotarChat(esp, msg, ts) {
 }
 
 const mensajesVistos = new Map(); // espacio -> Set de ids ya encolados (evita leer dos veces el mismo)
+// Grupos de WhatsApp del usuario, para elegir cuáles se leen
+async function listarGrupos(esp) {
+  if (esp.estado !== 'conectado' || !esp.sock) throw new Error('WhatsApp no está conectado');
+  const g = await esp.sock.groupFetchAllParticipating();
+  const sel = new Set(esp.cfg.gruposLeer || []);
+  esp.gruposNombres = {};
+  const lista = Object.values(g).map((x) => {
+    esp.gruposNombres[x.id] = x.subject || '';
+    return { id: x.id, nombre: x.subject || '(sin nombre)', miembros: x.participants?.length || 0, activo: sel.has(x.id) };
+  });
+  return lista.sort((a, b) => Number(b.activo) - Number(a.activo) || a.nombre.localeCompare(b.nombre));
+}
+async function guardarGrupos(esp, ids) {
+  esp.cfg.gruposLeer = (Array.isArray(ids) ? ids : []).map(String).filter((x) => x.endsWith('@g.us')).slice(0, 20);
+  esp.cfg.gruposNombres = Object.fromEntries(esp.cfg.gruposLeer.map((id) => [id, esp.gruposNombres?.[id] || esp.cfg.gruposNombres?.[id] || '']));
+  await esp.guardarConfig();
+  log.info(`[${esp.id}] Grupos que se leen: ${esp.cfg.gruposLeer.length}`);
+}
+
 function manejarMensaje(esp, msg, origen) {
   try {
     const ts = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp ?? 0) * 1000;
@@ -1024,7 +1043,8 @@ function manejarMensaje(esp, msg, origen) {
     const jid = msg.key?.remoteJid || '';
     if (msg.key?.fromMe) return;
     if (jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return;
-    if (CFG.ignorarGrupos && jid.endsWith('@g.us')) return;
+    // Grupos: solo los que el usuario eligió en Ajustes → Grupos
+    if (jid.endsWith('@g.us') && CFG.ignorarGrupos && !(esp.cfg.gruposLeer || []).includes(jid)) return;
 
     const contenido = desenvolver(msg.message);
     const media = detectarMedia(contenido);
@@ -1042,7 +1062,7 @@ function manejarMensaje(esp, msg, origen) {
     if (id && leerAhora) vistos.add(id);
 
     const numero = (msg.key.senderPn || msg.key.remoteJidAlt || msg.key.participant || jid).split('@')[0].split(':')[0];
-    const remitente = `${msg.pushName || 'Sin nombre'} (+${numero})`;
+    const remitente = `${msg.pushName || 'Sin nombre'} (+${numero})${jid.endsWith('@g.us') ? ` · grupo ${esp.gruposNombres?.[jid] || esp.cfg.gruposNombres?.[jid] || ''}`.trimEnd() : ''}`;
 
     const guardado = { id, ts: ts || Date.now(), remitente, mime: media.mime, nombre: media.nombre, msg: { key: msg.key, message: contenido, messageTimestamp: msg.messageTimestamp } };
     if (!esp.idsGuardados) esp.idsGuardados = new Set();
@@ -1717,6 +1737,18 @@ function iniciarServidor() {
           await vincularWhatsApp(esp, n);
           return enviarJson(res, 200, { ok: true });
         }
+        if (p === '/api/grupos' && req.method === 'GET') {
+          try {
+            return enviarJson(res, 200, { ok: true, grupos: await listarGrupos(esp) });
+          } catch (e) {
+            return enviarJson(res, 400, { error: e.message });
+          }
+        }
+        if (p === '/api/grupos' && req.method === 'POST') {
+          const { ids } = await leerCuerpo(req);
+          await guardarGrupos(esp, ids);
+          return enviarJson(res, 200, { ok: true });
+        }
         if (p === '/api/releer' && req.method === 'POST') {
           const { horas } = await leerCuerpo(req);
           const h = Math.min(Math.max(Number(horas) || 5, 1), 24 * 35);
@@ -1991,6 +2023,11 @@ const accionesNube = {
     if (p.tipo === 'factura_borrar') {
       pf.borrar(esp, String(p.id || ''), Boolean(p.noEra));
       nube.marcarFacturasCambio(esp);
+      return {};
+    }
+    if (p.tipo === 'grupos_listar') return { grupos: await listarGrupos(esp) };
+    if (p.tipo === 'grupos_guardar') {
+      await guardarGrupos(esp, p.ids);
       return {};
     }
     if (p.tipo === 'factura_revisar') {

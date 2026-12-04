@@ -770,6 +770,41 @@ function statsUsuario(u) {
     ${s.creado ? fila('Creado', new Date(s.creado).toLocaleDateString('es-AR')) : ''}
   </div>`;
 }
+async function vistaGrupos() {
+  marcarTab('ajustes');
+  clearInterval(st.timer);
+  $app.innerHTML = `<div class="top"><a class="icon-btn" href="#/ajustes" aria-label="Volver">${ICON.back}</a><h1>Grupos</h1></div><p class="empty">Buscando tus grupos de WhatsApp…</p>`;
+  let grupos;
+  try {
+    ({ grupos } = await api('/api/grupos'));
+  } catch (e) {
+    $app.querySelector('.empty').textContent = 'No se pudieron traer los grupos: ' + (e.message || e);
+    return;
+  }
+  $app.innerHTML = `<div class="top"><a class="icon-btn" href="#/ajustes" aria-label="Volver">${ICON.back}</a><h1>Grupos</h1></div>
+    <p class="resumen-lista" style="padding-top:12px">Normalmente los grupos se ignoran. Marcá solo los grupos donde te mandan comprobantes (por ejemplo, el de tus socios). Lo que mandás vos no se lee.</p>
+    <form id="fg" class="form" style="gap:0">${
+      grupos.length
+        ? grupos
+            .map(
+              (g) => `<label style="display:flex;align-items:center;gap:12px;padding:12px 4px;border-bottom:1px solid #eee"><input type="checkbox" name="g" value="${esc(g.id)}" ${g.activo ? 'checked' : ''} style="width:22px;height:22px"><span><b>${esc(g.nombre)}</b><br><small style="opacity:.7">${g.miembros} participantes</small></span></label>`
+            )
+            .join('')
+        : '<p class="empty">No estás en ningún grupo.</p>'
+    }
+    <button class="btn pri big" type="submit" style="margin-top:16px">Guardar</button></form>`;
+  document.getElementById('fg').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const ids = [...e.target.querySelectorAll('input[name=g]:checked')].map((x) => x.value);
+    try {
+      await postJson('/api/grupos', { ids });
+      toast(ids.length ? `Listo: se leen ${ids.length} grupo(s)` : 'Listo: no se lee ningún grupo');
+      location.hash = '#/ajustes';
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+}
 async function vistaUsuarios() {
   marcarTab('ajustes');
   clearInterval(st.timer);
@@ -914,6 +949,7 @@ async function vistaAjustes() {
     <div class="menu">
       <a href="#/ajustes/whatsapp"><span>WhatsApp Business<small>De acá salen los comprobantes</small></span><span class="estado ${ok ? 'ok' : ''}">${ok ? 'Conectado' : esc(yo.whatsapp)}</span></a>
       <a href="#/ajustes/cuentas"><span>Mis cuentas<small>Alias, CBU/CVU y CUIT donde te pagan</small></span><span class="estado ok">${yo.cuentas}</span></a>
+      <a href="#/ajustes/grupos"><span>Grupos<small>Elegí si querés que se lean comprobantes de algún grupo</small></span><span aria-hidden="true">›</span></a>
       ${NUBE ? `<div class="aviso-nube"><b>${yo.compu ? '🟢 Compu prendida' : '⚪ Compu apagada'}</b><small>${yo.compu ? 'Los comprobantes nuevos entran solos.' : 'Lo que ya llegó lo ves igual. Los nuevos entran cuando la prendas.'}</small></div>` : '<a href="#/ajustes/celu"><span>App en el celu<small>Ver los comprobantes desde cualquier lado</small></span><span aria-hidden="true">›</span></a>'}
       ${yo.admin ? '<a href="#/ajustes/usuarios"><span>Usuarios<small>Crear o borrar usuarios</small></span><span aria-hidden="true">›</span></a>' : ''}
       ${yo.admin ? '<a href="#/ajustes/claves"><span>Claves del servidor<small>Clave de Claude</small></span><span aria-hidden="true">›</span></a>' : ''}
@@ -1182,7 +1218,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '33';
+const VERSION_APP = '34';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1206,7 +1242,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=33';
+          s.src = 'nube-web.js?v=34';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
@@ -1229,6 +1265,7 @@ async function router() {
     else if (h === '/ajustes/clave') vistaClave();
     else if (h === '/ajustes/celu') await vistaCelu();
     else if (h === '/ajustes/usuarios') await vistaUsuarios();
+    else if (h === '/ajustes/grupos') await vistaGrupos();
     else if (h === '/ajustes/claves') await vistaClaves();
     else if (h === '/ajustes/registro') await vistaRegistro();
     else if (h === '/ajustes/actualizacion') await vistaActualizacion();
