@@ -1013,6 +1013,7 @@ const mensajesVistos = new Map(); // espacio -> Set de ids ya encolados (evita l
 function manejarMensaje(esp, msg, origen) {
   try {
     const ts = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp ?? 0) * 1000;
+    if (origen === 'nuevo' && !msg.key?.fromMe) esp.ultimoMensaje = Date.now();
     anotarChat(esp, msg, ts);
     if (tieneFacturas(esp)) pf.anotar(esp, msg, desenvolver(msg.message), ts);
     const reciente = ts && Date.now() - ts < CFG.horasPendientes * 3600 * 1000;
@@ -1190,10 +1191,52 @@ function leerCookies(req) {
       .map((c) => [c.slice(0, c.indexOf('=')), c.slice(c.indexOf('=') + 1)])
   );
 }
+// Última vez que cada espacio usó la app (para el panel de usuarios del administrador)
+const ultimoUso = new Map();
+// Números de uso de un espacio, sin montos ni datos de los comprobantes
+function estadisticasUso(e, u) {
+  const ahora = Date.now();
+  let hoyN = 0,
+    sem = 0,
+    mes = 0,
+    revisar = 0,
+    ultimo = 0;
+  const hoyD = diaAR(ahora);
+  for (const c of e.comprobantes.values()) {
+    if (c.destino === 'descartado' || c.destino === 'descartados') continue;
+    const t = new Date(c.ts).getTime();
+    if (c.destino === 'desconocidos') revisar++;
+    if (t > ultimo) ultimo = t;
+    if (ahora - t < 30 * DIA) mes++;
+    if (ahora - t < 7 * DIA) sem++;
+    if (diaAR(t) === hoyD) hoyN++;
+  }
+  let gastoMes = 0;
+  const desde = new Date(ahora - 30 * DIA).toISOString().slice(0, 10);
+  for (const [d, v] of Object.entries(e.procesados.gasto || {})) if (d >= desde) gastoMes += v;
+  let factPend = null;
+  if (tieneFacturas(e)) factPend = pf.listar(e).filter((f) => f.estado === 'pendiente').length;
+  return {
+    creado: u.creado || null,
+    numero: e.cfg.whatsapp_numero || null,
+    ultimoUso: Math.max(ultimoUso.get(e.id) || 0, e.ultimoUsoNube || 0) || null,
+    ultimoMensaje: e.ultimoMensaje || null,
+    ultimoComprobante: ultimo || null,
+    hoy: hoyN,
+    semana: sem,
+    mes,
+    revisar,
+    cuentas: e.cuentasCfg?.cuentas?.length || 0,
+    facturasPendientes: factPend,
+    gastoHoy: +e.gastoHoy().toFixed(3),
+    gastoMes: +gastoMes.toFixed(2),
+  };
+}
 function sesionDe(req) {
   const t = leerCookies(req).nayes_sesion;
   const s = t && sesiones[t];
   if (!s || s.exp < Date.now()) return null;
+  ultimoUso.set(s.espacio, Date.now());
   return { token: t, ...s };
 }
 const esHttps = (req) => req.headers['x-forwarded-proto'] === 'https';
@@ -1484,7 +1527,7 @@ function iniciarServidor() {
             const lista = await Promise.all(
               usuarios.map(async (u) => {
                 const e = await obtenerEspacio(u.espacio);
-                return { usuario: u.usuario, nombre: e.cfg.nombre || u.usuario, admin: Boolean(u.admin), whatsapp: e.estado, yo: u.usuario === s.usuario, facturas: tieneFacturas(e) };
+                return { usuario: u.usuario, nombre: e.cfg.nombre || u.usuario, admin: Boolean(u.admin), whatsapp: e.estado, yo: u.usuario === s.usuario, facturas: tieneFacturas(e), stats: estadisticasUso(e, u) };
               })
             );
             return enviarJson(res, 200, { usuarios: lista });

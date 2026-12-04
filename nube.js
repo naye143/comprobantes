@@ -306,6 +306,12 @@ async function sincronizar(esp, { log, acciones }) {
     if (esp.nubeFactErr !== e.message) log.warn(`[${esp.id}] Nube/Facturas: ${e.message}`);
     esp.nubeFactErr = e.message;
   });
+  // 2c) Cuándo se usó por última vez la app del celu (para el panel del administrador)
+  if (!esp.nubeVistoLeido || Date.now() - esp.nubeVistoLeido > 5 * 60 * 1000) {
+    esp.nubeVistoLeido = Date.now();
+    const v = await leerDoc(esp, 'datos/visto').catch(() => null);
+    if (v?.ms) esp.ultimoUsoNube = v.ms;
+  }
   // 3) Estado de WhatsApp (QR incluido)
   await subirEstado(esp);
   // 4) Cuentas cambiadas desde la app web

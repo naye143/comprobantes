@@ -742,6 +742,34 @@ function vistaPrimerUsuario(local, conCodigo) {
   });
 }
 
+function haceCuanto(ms) {
+  if (!ms) return 'nunca';
+  const m = Math.round((Date.now() - ms) / 60000);
+  if (m < 2) return 'recién';
+  if (m < 60) return `hace ${m} min`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `hace ${h} h`;
+  const d = Math.round(h / 24);
+  return d === 1 ? 'ayer' : `hace ${d} días`;
+}
+function statsUsuario(u) {
+  const s = u.stats || {};
+  const wa = u.whatsapp === 'conectado' ? '🟢 Conectado' : u.whatsapp === 'reconectando' || u.whatsapp === 'conectando' ? '🟡 Reconectando' : '🔴 Desconectado';
+  const enLinea = s.ultimoUso && Date.now() - s.ultimoUso < 10 * 60 * 1000;
+  const fila = (k, v) => `<div style="display:flex;justify-content:space-between;gap:10px"><span style="opacity:.7">${k}</span><b>${v}</b></div>`;
+  return `<div style="display:grid;gap:4px;margin-top:8px;font-size:13.5px">
+    ${fila('WhatsApp', wa + (s.numero ? ` · ${esc(s.numero)}` : ''))}
+    ${fila('Usó la app', enLinea ? '🟢 En línea' : haceCuanto(s.ultimoUso))}
+    ${fila('Último mensaje recibido', haceCuanto(s.ultimoMensaje))}
+    ${fila('Último comprobante', haceCuanto(s.ultimoComprobante))}
+    ${fila('Comprobantes', `${s.hoy ?? 0} hoy · ${s.semana ?? 0} en 7 días · ${s.mes ?? 0} en 30 días`)}
+    ${fila('Para revisar', s.revisar ?? 0)}
+    ${fila('Cuentas cargadas', s.cuentas ?? 0)}
+    ${s.facturasPendientes != null ? fila('Facturas pendientes', s.facturasPendientes) : ''}
+    ${fila('Gasto de IA', `US$ ${(s.gastoHoy ?? 0).toFixed(2)} hoy · US$ ${(s.gastoMes ?? 0).toFixed(2)} en 30 días`)}
+    ${s.creado ? fila('Creado', new Date(s.creado).toLocaleDateString('es-AR')) : ''}
+  </div>`;
+}
 async function vistaUsuarios() {
   marcarTab('ajustes');
   clearInterval(st.timer);
@@ -752,7 +780,7 @@ async function vistaUsuarios() {
     <div class="accs">${usuarios
       .map(
         (u) => `<div class="acc"><div class="ini">${esc(iniciales(u.nombre))}</div>
-        <div class="acc-b"><b>${esc(u.nombre)}${u.yo ? ' (vos)' : ''}</b><small>${esc(u.usuario)} · WhatsApp: ${esc(u.whatsapp)}</small></div>
+        <div class="acc-b"><b>${esc(u.nombre)}${u.yo ? ' (vos)' : ''}</b><small>${esc(u.usuario)}</small>${statsUsuario(u)}</div>
         ${u.yo ? '' : `<div style="display:flex;flex-direction:column;gap:6px"><button class="btn" data-fact="${esc(u.usuario)}" data-on="${u.facturas ? '1' : ''}">Facturas: ${u.facturas ? 'Sí' : 'No'}</button><button class="btn" data-clave="${esc(u.usuario)}">Clave</button><button class="btn peligro" data-borrar="${esc(u.usuario)}">Borrar</button></div>`}</div>`
       )
       .join('')}</div>
@@ -1154,7 +1182,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '32';
+const VERSION_APP = '33';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1178,7 +1206,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=32';
+          s.src = 'nube-web.js?v=33';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);

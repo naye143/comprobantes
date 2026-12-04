@@ -50,6 +50,11 @@
     desuscribir = [];
     N.uid = u.uid;
     N.usuario = String(u.email || '').split('@')[0];
+    // Marca de "usó la app" (cada 5 min mientras está abierta)
+    const visto = () => document.visibilityState === 'visible' && ref('datos/visto').set({ ms: Date.now() }).catch(() => {});
+    visto();
+    clearInterval(N.vistoTimer);
+    N.vistoTimer = setInterval(visto, 5 * 60 * 1000);
     let primeros = 0;
     // Se reinician las marcas: si quedaban de un ingreso anterior, el login se quedaba "Entrando…" para siempre
     N.c1 = N.c2 = N.c3 = 0;
