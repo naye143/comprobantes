@@ -1130,7 +1130,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '24';
+const VERSION_APP = '25';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1154,7 +1154,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=24';
+          s.src = 'nube-web.js?v=25';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
@@ -1200,8 +1200,7 @@ async function chequearWA() {
     el = document.createElement('a');
     el.id = 'alerta-wa';
     el.href = '#/ajustes/whatsapp';
-    el.style.cssText = 'display:block;position:sticky;top:0;z-index:50;background:#b3261e;color:#fff;padding:12px 16px;font-weight:600;text-decoration:none;line-height:1.35';
-    el.hidden = true;
+    el.style.cssText = 'display:none;position:sticky;top:0;z-index:50;background:#b3261e;color:#fff;padding:12px 16px;font-weight:600;text-decoration:none;line-height:1.35';
     $app.parentNode.insertBefore(el, $app);
   }
   const yo = await api('/api/yo').catch(() => null);
@@ -1215,7 +1214,7 @@ async function chequearWA() {
   if (e === 'sin vincular' || e === 'esperando vinculación') txt = '⚠️ WhatsApp está DESCONECTADO: no están entrando comprobantes ni pedidos de factura. Tocá acá para volver a vincularlo.';
   else if ((e === 'reconectando' || e === 'conectando') && hace > 3 * 60 * 1000) txt = '⚠️ WhatsApp no se puede conectar hace unos minutos. Fijate que el celu de Nayes tenga internet. Tocá acá para ver.';
   else if (e === 'compu apagada') txt = '⚠️ El programa no responde: no están entrando comprobantes nuevos. Si en unos minutos sigue así, avisá para revisarlo.';
-  el.hidden = !txt;
+  el.style.display = txt ? 'block' : 'none';
   el.textContent = txt;
   document.title = (txt ? '⚠️ ' : '') + document.title.replace(/^⚠️ /, '');
 }
