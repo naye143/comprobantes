@@ -249,28 +249,31 @@ Leé TODO lo que se habló ese día. Si parece que el cliente está recordando o
 11. motivo_duda: si es_seguro es false, la duda en una frase corta y simple. Si no, "".
 No inventes datos.`;
 
-async function analizarChat(esp, jid) {
+async function analizarChat(esp, jid, opts = {}) {
   if (!ctx?.claude()) throw new Error('Falta la clave de Claude');
   const f = cargar(esp);
-  const c = f.chats[jid];
-  if (!c || !c.msgs?.length) return 'nada';
+  const c = f.chats[jid] || { msgs: [] };
+  const extra = opts.extra || [];
+  if (!c.msgs?.length && !extra.length) return 'nada';
   // Si ya hay un pedido pendiente de este chat en los últimos 30 min, se actualiza ese
   // Todo lo del día del último mensaje, y además lo de los días anteriores (hasta 10 días) por si el cliente "recuerda" un pedido viejo
-  const ultimo = c.msgs[c.msgs.length - 1].ts;
+  const ultimo = opts.dia || c.msgs[c.msgs.length - 1].ts;
   const iniDia = new Date(ultimo);
   iniDia.setHours(0, 0, 0, 0);
+  const finDia = iniDia.getTime() + DIA;
   const linea = (m) => `[${fechaCorta(m.ts)}] ${m.local ? 'LOCAL' : 'CLIENTE'}: ${m.tipo ? `(${m.tipo}) ` : ''}${m.texto || ''}`.trim();
-  const deHoy = c.msgs.filter((m) => m.ts >= iniDia.getTime()).slice(-80);
+  const deHoy = c.msgs.filter((m) => m.ts >= iniDia.getTime() && m.ts < finDia).slice(-80);
   const antes = c.msgs.filter((m) => m.ts < iniDia.getTime() && m.ts >= iniDia.getTime() - 10 * DIA).slice(-50);
   const lineas = deHoy.map(linea);
   const lineasAntes = antes.map(linea);
   const fotos = [];
   for (const ft of c.fotos || []) {
-    if (ft.ts < iniDia.getTime() - 10 * DIA) continue;
+    if (ft.ts < iniDia.getTime() - 10 * DIA || ft.ts >= finDia) continue;
     const b = await fsp.readFile(path.join(dirFotos(esp), ft.archivo)).catch(() => null);
     if (b) fotos.push({ archivo: ft.archivo, b, ts: ft.ts });
   }
-  const contenido = [{ type: 'text', text: `${INSTRUCCIONES}\n\nTeléfono del chat: ${c.telefono || jid.split('@')[0]}\n\n${lineasAntes.length ? `--- DÍAS ANTERIORES (solo para contexto: si el cliente hoy recuerda o reclama una factura, buscá acá el ticket, el monto o los datos) ---\n${lineasAntes.join('\n')}\n\n` : ''}--- MENSAJES DE ESE DÍA (del más viejo al más nuevo) ---\n${lineas.join('\n')}` }];
+  fotos.push(...extra);
+  const contenido = [{ type: 'text', text: `${INSTRUCCIONES}\n\nTeléfono del chat: ${c.telefono || jid.split('@')[0]}\n\n${lineasAntes.length ? `--- DÍAS ANTERIORES (solo para contexto: si el cliente hoy recuerda o reclama una factura, buscá acá el ticket, el monto o los datos) ---\n${lineasAntes.join('\n')}\n\n` : ''}--- MENSAJES DE ESE DÍA (del más viejo al más nuevo) ---\n${lineas.join('\n') || '(no hay mensajes de texto guardados de ese día: decidí por las fotos)'}` }];
   fotos.forEach((ft, i) => {
     contenido.push({ type: 'text', text: `Foto ${i + 1} (mandada el ${fechaCorta(ft.ts)}):` });
     contenido.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: ft.b.toString('base64') } });
@@ -303,10 +306,10 @@ async function analizarChat(esp, jid) {
     condicion_iva: r.condicion_iva || 'No especificado',
     detalle_boleta: r.detalle_boleta || '',
     monto_total: r.monto_total || '',
-    telefono: r.telefono || c.telefono || '',
+    telefono: r.telefono || c.telefono || (/^\d{8,15}$/.test(jid.split('@')[0]) ? '+' + jid.split('@')[0] : ''),
     dudoso,
     motivo_duda: dudoso ? r.motivo_duda || 'No se sabe bien si pidió factura.' : '',
-    nombre_contacto: c.nombre || '',
+    nombre_contacto: c.nombre || opts.nombre || '',
     chat_id: jid,
     mensajes: lineas,
   };
@@ -315,18 +318,31 @@ async function analizarChat(esp, jid) {
 
   const lista = f.datos.facturas;
   const lim = Date.now() - 30 * 60 * 1000;
-  const existente = lista.find((x) => x.chat_id === jid && x.estado === 'pendiente' && new Date(x.actualizado_en || x.creado_en).getTime() >= lim);
+  const existente = opts.dia
+    ? lista.find((x) => x.chat_id === jid && Math.abs(new Date(x.creado_en).getTime() - opts.dia) < DIA)
+    : lista.find((x) => x.chat_id === jid && x.estado === 'pendiente' && new Date(x.actualizado_en || x.creado_en).getTime() >= lim);
   if (existente) {
     if (!dudoso) existente.motivo_duda = '';
     for (const [k, v] of Object.entries(datos)) if (v !== null && v !== undefined && v !== '' && v !== 'No especificado') existente[k] = v;
     existente.dudoso = dudoso && existente.dudoso !== false;
     existente.actualizado_en = new Date().toISOString();
   } else {
-    lista.push({ id: crypto.randomUUID(), estado: 'pendiente', creado_en: new Date().toISOString(), ...datos });
+    lista.push({ id: crypto.randomUUID(), estado: 'pendiente', creado_en: new Date(opts.dia || Date.now()).toISOString(), ...datos });
   }
   guardar(esp);
   ctx.log.info(`[${esp.id}] 🧾 ${r.ya_facturada ? 'Pedido ya facturado' : dudoso ? 'Posible pedido de factura (no es seguro)' : 'Pedido de factura'}: ${datos.cliente_nombre_o_razon_social || datos.nombre_contacto || datos.telefono}`);
   return 'nuevo';
+}
+
+// Lo arranca y vuelve enseguida (puede tardar varios minutos); los pedidos van apareciendo solos
+const revisando = new Set();
+export function revisarMesFondo(esp) {
+  if (revisando.has(esp.id)) return { enCurso: true };
+  revisando.add(esp.id);
+  revisarMes(esp)
+    .catch((e) => ctx?.log.warn(`[${esp.id}] Facturas: falló la revisión del mes (${e.message})`))
+    .finally(() => revisando.delete(esp.id));
+  return { iniciado: true };
 }
 
 // "Revisar el mes": vuelve a mirar los chats de este mes que tienen señales de pedido y todavía no tienen uno
@@ -344,7 +360,36 @@ export async function revisarMes(esp) {
     await analizarChat(esp, jid).catch(() => {});
     n++;
   }
-  return { revisados: n };
+  // Fotos que llegaron este mes y no eran comprobantes de pago (pueden ser tickets o boletas de días anteriores)
+  const hechas = (f.datos.fotosRevisadas ||= {});
+  const guardadas = (await ctx.fotosGuardadas?.(esp, ini.getTime()).catch(() => [])) || [];
+  let fotos = 0;
+  for (const g of guardadas) {
+    if (hechas[g.id]) continue;
+    if (f.datos.facturas.some((x) => x.chat_id === g.jid && Math.abs(new Date(x.creado_en).getTime() - g.ts) < 2 * DIA)) {
+      hechas[g.id] = 1;
+      continue;
+    }
+    let b;
+    try {
+      b = await g.descargar();
+    } catch {
+      continue; // WhatsApp ya no la tiene: se prueba la próxima vez
+    }
+    hechas[g.id] = 1;
+    if (!b || ctx.esComprobante(esp, b)) continue;
+    try {
+      const chica = await sharp(b).rotate().resize({ width: 1400, height: 2400, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer();
+      const archivo = `${g.ts}_${String(g.id).replace(/[^\w-]/g, '').slice(0, 30)}.jpg`;
+      await analizarChat(esp, g.jid, { dia: g.ts, nombre: g.nombre, extra: [{ archivo, b: chica, ts: g.ts }] });
+      fotos++;
+    } catch (e) {
+      ctx.log.warn(`[${esp.id}] Facturas: no se pudo revisar una foto (${e.message})`);
+    }
+  }
+  guardar(esp);
+  ctx.log.info(`[${esp.id}] 🧾 Revisión del mes: ${n} chat(s) y ${fotos} foto(s) revisadas`);
+  return { revisados: n + fotos };
 }
 
 // Trae lo que tenía el programa "Facturas" viejo (una sola vez)

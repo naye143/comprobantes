@@ -169,6 +169,8 @@ async function vistaFacturas(estado, silencioso) {
   });
   if (silencioso && document.activeElement?.id === 'qf') return;
   $app.innerHTML = `<div class="top"><h1>Facturas</h1></div>
+    <div style="padding:8px 16px 0"><button class="btn big" id="rev-fact" style="width:100%">🔎 Revisar lo que llegó este mes</button>
+    <small style="display:block;margin-top:6px;opacity:.7">Busca pedidos de factura que se hayan escapado (mensajes y fotos de tickets). Tarda unos minutos y van apareciendo solos.</small></div>
     <div class="chips" role="group" aria-label="Estado">
       <a class="chip" href="#/facturas" aria-pressed="${estado === 'pendiente'}">Pendientes (${pend.length})</a>
       <a class="chip" href="#/facturas/hechas" aria-pressed="${estado === 'facturada'}">Facturadas (${hechas.length})</a></div>
@@ -185,6 +187,19 @@ async function vistaFacturas(estado, silencioso) {
       n.focus();
       n.setSelectionRange(n.value.length, n.value.length);
     }, 300);
+  });
+  document.getElementById('rev-fact').addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    b.textContent = 'Revisando… (podés cerrar, sigue solo)';
+    try {
+      const r = await postJson('/api/facturas/revisar', {});
+      b.textContent = r.enCurso ? 'Ya se está revisando…' : '✓ Revisando: los pedidos van a ir apareciendo';
+    } catch (err) {
+      b.disabled = false;
+      b.textContent = '🔎 Revisar lo que llegó este mes';
+      alert('No se pudo: ' + (err.message || err));
+    }
   });
   engancharFacturas(() => vistaFacturas(estado));
   auto((s) => vistaFacturas(estado, s));
@@ -1054,7 +1069,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '20';
+const VERSION_APP = '21';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();

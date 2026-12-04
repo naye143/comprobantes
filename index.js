@@ -1578,7 +1578,7 @@ function iniciarServidor() {
               res.writeHead(200, { 'Content-Type': b.mime, 'Cache-Control': 'private, max-age=86400' });
               return res.end(b.buffer);
             }
-            if (p === '/api/facturas/revisar' && req.method === 'POST') return enviarJson(res, 200, { ok: true, ...(await pf.revisarMes(esp)) });
+            if (p === '/api/facturas/revisar' && req.method === 'POST') return enviarJson(res, 200, { ok: true, ...pf.revisarMesFondo(esp) });
           } catch (e) {
             return enviarJson(res, 400, { error: e.message });
           }
@@ -1885,7 +1885,7 @@ const accionesNube = {
       return {};
     }
     if (p.tipo === 'factura_revisar') {
-      return await pf.revisarMes(esp);
+      return pf.revisarMesFondo(esp);
     }
     if (p.tipo === 'borrar') return { borrados: await borrarComprobantes(esp, p.hashes) };
     if (p.tipo === 'actualizar') {
@@ -2132,6 +2132,30 @@ async function main() {
     precioOut: CFG.precioOutputMTok,
     sumarGasto: (esp, usd) => {
       esp.procesados.gasto[hoy()] = esp.gastoHoy() + usd;
+    },
+    // Fotos guardadas de clientes desde una fecha (para buscar tickets en "Revisar el mes")
+    fotosGuardadas: async (esp, desde) => {
+      const txt = await fsp.readFile(esp.mensajesPath, 'utf8').catch(() => '');
+      const out = [];
+      const ya = new Set();
+      for (const l of txt.split('\n')) {
+        if (!l.trim()) continue;
+        try {
+          const g = JSON.parse(l, BufferJSON.reviver);
+          const jid = g.msg?.key?.remoteJid || '';
+          if (g.ts < desde || ya.has(g.id) || g.msg?.key?.fromMe || !String(g.mime).startsWith('image/') || !jid || jid.endsWith('@g.us')) continue;
+          ya.add(g.id);
+          out.push({ id: g.id, jid, ts: g.ts, nombre: g.remitente || '', descargar: () => downloadMediaMessage(g.msg, 'buffer', {}, { logger: pino({ level: 'warn' }), reuploadRequest: esp.sock?.updateMediaMessage }) });
+        } catch {
+          /* línea rota */
+        }
+      }
+      return out;
+    },
+    // true si esa foto ya se leyó como comprobante de pago (no es un ticket)
+    esComprobante: (esp, buffer) => {
+      const h = esp.procesados.hashes[sha256(buffer)];
+      return Boolean(h && h.destino && !['descartado', 'descartados'].includes(h.destino));
     },
   });
   if (mudado) {
