@@ -623,7 +623,21 @@ async function guardarLocal({ esp, cuenta, buffer, ext, datos, hash }) {
 // ---------------------------------------------------------------------
 // 9. Proceso completo de UN archivo
 // ---------------------------------------------------------------------
-async function procesarArchivo({ esp, buffer, mime, nombreOriginal, remitente }) {
+// Si el comprobante es de otro día (un pago viejo reenviado) o de una fecha que todavía no pasó, se avisa
+function avisoDeFecha(datos, tsMensaje) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/.exec(String(datos?.fecha_hora || ''));
+  if (!m || !datos?.es_comprobante_valido) return null;
+  const fecha = new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4] || '12'}:${m[5] || '00'}:00-03:00`).getTime();
+  if (!fecha) return null;
+  const recibido = tsMensaje || Date.now();
+  const dias = Math.floor((recibido - fecha) / 864e5);
+  const lindo = `${m[3]}/${m[2]}/${m[1]}`;
+  if (dias >= 2) return `Comprobante del ${lindo} (${dias} días antes de que llegara). Fijate que no sea un pago viejo reenviado.`;
+  if (fecha - recibido > 864e5) return `El comprobante tiene fecha ${lindo}, que es posterior a cuando llegó. Revisalo.`;
+  return null;
+}
+
+async function procesarArchivo({ esp, buffer, mime, nombreOriginal, remitente, tsMensaje }) {
   const cuentasCfg = esp.cuentasCfg;
   const hash = sha256(buffer);
   const ext = mime === 'application/pdf' ? 'pdf' : mime.split('/')[1].replace('jpeg', 'jpg');
@@ -677,7 +691,7 @@ async function procesarArchivo({ esp, buffer, mime, nombreOriginal, remitente })
     remitente,
     destino: decision.cuenta.id,
     motivo: decision.esDesconocido ? decision.motivo || 'Revisar' : null,
-    aviso: !decision.esDesconocido ? decision.motivo || null : null,
+    aviso: [avisoDeFecha(datos, tsMensaje), !decision.esDesconocido ? decision.motivo || null : null].filter(Boolean).join(' · ') || null,
     duplicado,
     mime,
     nombreArchivo,
@@ -758,7 +772,7 @@ async function leerMensajeGuardado(esp, g) {
   const jid = g.msg?.key?.remoteJid;
   const conFacturas = tieneFacturas(esp) && jid && !g.msg?.key?.fromMe;
   if (conFacturas && String(g.mime).startsWith('image/')) await pf.anotarFoto(esp, jid, buffer, g.id);
-  const r = await procesarArchivo({ esp, buffer, mime: g.mime, nombreOriginal: g.nombre, remitente: g.remitente });
+  const r = await procesarArchivo({ esp, buffer, mime: g.mime, nombreOriginal: g.nombre, remitente: g.remitente, tsMensaje: g.ts });
   // Si no es un comprobante de pago (por ejemplo, la foto del ticket), puede ser un pedido de factura
   if (conFacturas && r?.datos?.es_comprobante_valido === false) pf.disparar(esp, jid);
   return r ? 'nuevo' : 'repetido';
@@ -1161,6 +1175,7 @@ function enPeriodo(ts, periodo) {
   if (periodo === 'mes') return d.slice(0, 7) === hoyAR.slice(0, 7);
   if (periodo === 'semana') return Date.now() - new Date(ts).getTime() < 7 * DIA;
   if (periodo === '30d') return Date.now() - new Date(ts).getTime() < 30 * DIA;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(periodo)) return d === periodo;
   return true;
 }
 function aVista(c, esp) {

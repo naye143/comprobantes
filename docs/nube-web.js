@@ -106,6 +106,7 @@
     if (periodo === 'mes') return d.slice(0, 7) === hoy.slice(0, 7);
     if (periodo === 'semana') return Date.now() - ms < 7 * DIA;
     if (periodo === '30d') return Date.now() - ms < 30 * DIA;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(periodo)) return d === periodo;
     return true;
   }
   function aVista(c) {

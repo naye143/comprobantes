@@ -330,7 +330,7 @@ async function vistaResumen(silencioso) {
     ${!r.cuentas.length ? `<a class="aviso-cta" href="#/ajustes/cuentas"><span>Cargá tus cuentas (alias, CBU, CUIT) para que los comprobantes se ordenen solos</span><span class="btn pri">Cargar</span></a>` : ''}
     ${!conectado && !['reconectando', 'compu apagada', 'sin conectar la compu'].includes(r.whatsapp) ? `<a class="aviso-cta" href="#/ajustes/whatsapp"><span>Vinculá tu WhatsApp Business para empezar a recibir comprobantes</span><span class="btn pri">Vincular</span></a>` : ''}
     <div class="res-cols"><section class="col-a">
-    <div class="sec"><h2>Por cuenta</h2><a href="#/cuentas">Ver todas</a></div>
+    <div class="sec"><h2>Por cuenta</h2><span style="display:flex;gap:14px"><a href="#/cierre">Cierre del día</a><a href="#/cuentas">Ver todas</a></span></div>
     <div class="bars">${bars || '<p class="empty">Todavía no llegaron comprobantes.</p>'}</div></section>
     <section class="col-b">${rev}</section></div>`;
   $app.querySelectorAll('.seg button').forEach((b) =>
@@ -401,7 +401,8 @@ function tarjeta(i) {
       <span class="monto num">${plata(i.monto, i.moneda)}</span>
       <span class="who">${esc(i.pagador || i.remitente || 'Pagador sin identificar')}</span>
       ${i.revisar ? `<span class="motivo">${esc(i.motivo || '')}</span>` : ''}
-      ${i.duplicado ? `<span class="motivo">Posible duplicado (op. ya recibida)</span>` : ''}
+      ${i.duplicado ? `<span class="motivo">⚠️ Repetido: ese número de operación ya había llegado el ${esc(String(i.duplicado).replace('T', ' '))}</span>` : ''}
+      ${i.aviso && /Comprobante del|posterior/.test(i.aviso) ? `<span class="motivo">⚠️ ${esc(i.aviso.split(' · ')[0])}</span>` : ''}
       <div class="acts">
         ${i.tiene_archivo ? `<button class="btn pri" data-share="${i.hash}">${ICON.share}Compartir</button>` : ''}
         <a class="btn" href="#/v/${i.hash}">${i.revisar ? 'Asignar' : 'Ver'}</a>
@@ -1069,7 +1070,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '21';
+const VERSION_APP = '22';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1093,7 +1094,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=20';
+          s.src = 'nube-web.js?v=22';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
@@ -1108,6 +1109,7 @@ async function router() {
     else if (h === '/facturas' || h === '/facturas/hechas') await vistaFacturas(h === '/facturas/hechas' ? 'facturada' : 'pendiente');
     else if (h.startsWith('/f/')) await vistaFactura(decodeURIComponent(h.slice(3)));
     else if (h === '/cuentas') await vistaCuentas();
+    else if (h === '/cierre' || h.startsWith('/cierre/')) await vistaCierre(h.slice(8) || null);
     else if (h === '/todos') await vistaTodos();
     else if (h === '/ajustes') await vistaAjustes();
     else if (h === '/ajustes/whatsapp') await vistaWhatsApp();
@@ -1129,6 +1131,86 @@ async function router() {
   }
 }
 window.addEventListener('hashchange', router);
+
+// ---------- Aviso si WhatsApp o el programa dejan de funcionar (se ve en todas las pantallas) ----------
+const alertaWA = { desde: {} };
+async function chequearWA() {
+  let el = document.getElementById('alerta-wa');
+  if (!el) {
+    el = document.createElement('a');
+    el.id = 'alerta-wa';
+    el.href = '#/ajustes/whatsapp';
+    el.style.cssText = 'display:block;position:sticky;top:0;z-index:50;background:#b3261e;color:#fff;padding:12px 16px;font-weight:600;text-decoration:none;line-height:1.35';
+    el.hidden = true;
+    $app.parentNode.insertBefore(el, $app);
+  }
+  const yo = await api('/api/yo').catch(() => null);
+  if (!yo) return;
+  const e = yo.whatsapp;
+  const ahora = Date.now();
+  for (const k of Object.keys(alertaWA.desde)) if (k !== e) delete alertaWA.desde[k];
+  alertaWA.desde[e] ||= ahora;
+  const hace = ahora - alertaWA.desde[e];
+  let txt = '';
+  if (e === 'sin vincular' || e === 'esperando vinculación') txt = '⚠️ WhatsApp está DESCONECTADO: no están entrando comprobantes ni pedidos de factura. Tocá acá para volver a vincularlo.';
+  else if ((e === 'reconectando' || e === 'conectando') && hace > 3 * 60 * 1000) txt = '⚠️ WhatsApp no se puede conectar hace unos minutos. Fijate que el celu de Nayes tenga internet. Tocá acá para ver.';
+  else if (e === 'compu apagada') txt = '⚠️ El programa no responde: no están entrando comprobantes nuevos. Si en unos minutos sigue así, avisá para revisarlo.';
+  el.hidden = !txt;
+  el.textContent = txt;
+  document.title = (txt ? '⚠️ ' : '') + document.title.replace(/^⚠️ /, '');
+}
+setInterval(() => chequearWA().catch(() => {}), 30000);
+setTimeout(() => chequearWA().catch(() => {}), 4000);
+
+// ---------- Cierre del día: cuánto entró en cada cuenta un día ----------
+async function vistaCierre(dia) {
+  marcarTab('resumen');
+  const hoy = new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10);
+  dia = /^\d{4}-\d{2}-\d{2}$/.test(dia || '') ? dia : hoy;
+  const r = await api('/api/comprobantes?periodo=' + dia);
+  const items = (r.items || []).filter((i) => !i.descartado);
+  const grupos = new Map();
+  for (const i of items) {
+    const k = i.revisar ? '__rev' : i.cuenta_id;
+    if (!grupos.has(k)) grupos.set(k, { nombre: i.revisar ? 'Para revisar (sin cuenta)' : i.cuenta, items: [], total: 0 });
+    const g = grupos.get(k);
+    g.items.push(i);
+    g.total += i.monto || 0;
+  }
+  const lista = [...grupos.entries()].sort((a, b) => (a[0] === '__rev') - (b[0] === '__rev') || b[1].total - a[1].total);
+  const total = items.filter((i) => !i.revisar).reduce((t, i) => t + (i.monto || 0), 0);
+  const fechaLinda = new Date(dia + 'T12:00:00').toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' });
+  const hora = (ts) => new Date(ts).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Argentina/Buenos_Aires' });
+  const avisos = (i) => (i.duplicado ? ' ⚠️ repetido' : '') + (i.aviso && /Comprobante del|posterior/.test(i.aviso) ? ' ⚠️ otra fecha' : '');
+  $app.innerHTML = `<div class="top"><button class="btn" id="volver">‹ Volver</button><h1>Cierre del día</h1></div>
+    <div style="padding:8px 16px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <input type="date" id="dia" value="${dia}" max="${hoy}" style="font-size:16px;padding:8px;border-radius:10px;border:1px solid #ccc">
+      <button class="btn pri" id="copiar">Copiar resumen</button></div>
+    <div class="ok-box" style="margin:8px 16px"><b style="font-size:1.4em">${plata(total)}</b><br><small>${esc(fechaLinda[0].toUpperCase() + fechaLinda.slice(1))} · ${items.length} comprobante(s)</small></div>
+    ${lista
+      .map(
+        ([k, g]) => `<section style="margin:12px 16px"><div class="sec" style="padding:0"><h2>${esc(g.nombre)}</h2><b>${plata(g.total)}</b></div>
+        ${g.items
+          .sort((a, b) => (a.ts < b.ts ? -1 : 1))
+          .map((i) => `<a href="#/v/${i.hash}" style="display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #eee;color:inherit;text-decoration:none"><span>${hora(i.ts)} · ${esc(i.pagador || i.remitente || 'Sin nombre')}<small style="color:#b3261e">${avisos(i)}</small></span><span class="num">${plata(i.monto, i.moneda)}</span></a>`)
+          .join('')}</section>`
+      )
+      .join('') || '<p class="empty">Ese día no llegaron comprobantes.</p>'}`;
+  document.getElementById('volver').addEventListener('click', () => (location.hash = '#/'));
+  document.getElementById('dia').addEventListener('change', (e) => (location.hash = '#/cierre/' + e.target.value));
+  document.getElementById('copiar').addEventListener('click', async () => {
+    const txt = [`Cierre del ${dia.split('-').reverse().join('/')}`, ...lista.map(([, g]) => `${g.nombre}: ${plata(g.total)} (${g.items.length})`), `TOTAL: ${plata(total)}`].join('\n');
+    try {
+      if (navigator.share && esCelu()) await navigator.share({ text: txt });
+      else {
+        await navigator.clipboard.writeText(txt);
+        toast('Resumen copiado');
+      }
+    } catch {
+      /* cancelado */
+    }
+  });
+}
 // En la nube los datos llegan solos: refrescar la pantalla de resumen/listas cuando cambian
 window.addEventListener('nube-cambio', () => {
   const h = location.hash.replace(/^#/, '') || '/';
