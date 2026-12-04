@@ -231,8 +231,8 @@ const HERRAMIENTA = {
 
 const INSTRUCCIONES = `Sos un asistente administrativo de un negocio mayorista de ropa en Argentina.
 Te paso mensajes de un chat de WhatsApp entre el LOCAL y un CLIENTE y, a veces, fotos numeradas que mandó el cliente.
-Muchos clientes piden factura SIN decirlo: mandan solo la foto del ticket/boleta del local, o la foto del ticket y su CUIT, o solo el CUIT, o su razón social y condición de IVA.
-1. pidio_factura: true si el cliente pide factura (A, B o C) o comprobante fiscal, AUNQUE no use la palabra "factura". Cuenta: foto de un ticket/boleta/remito de compra del local; un CUIT/CUIL, razón social o condición de IVA; pedirlo con palabras. NO cuenta: fotos de prendas, catálogo, comprobantes de transferencia o de pago SOLOS (sin CUIT ni ticket), saludos, consultas de precio o stock.
+Algunos clientes piden factura mandando la foto del ticket junto con su CUIT o datos fiscales. Pero una foto de remito o ticket SOLA no es un pedido de factura.
+1. pidio_factura: true SOLO si el cliente pide factura (A, B o C) con palabras ("factura", "facturame", "me hacés la A", etc.) o manda sus datos fiscales para facturar (CUIT/CUIL junto con razón social o condición de IVA). NO cuenta y es false: una foto de remito, ticket, boleta, nota de pedido o presupuesto SOLA (sin que pida factura ni mande datos fiscales); comprobantes de transferencia o de pago; fotos de prendas o catálogo; saludos; consultas de precio o stock; un número suelto que puede ser DNI o teléfono. Ante la duda, false.
 2. cliente_nombre_o_razon_social: nombre o razón social para la factura. Si no aparece, "".
 3. cuit: formato XX-XXXXXXXX-X si podés armarlo (11 dígitos), del texto o de la foto. Si no, "".
 4. condicion_iva: una de la lista. Si pide "factura A" suele ser Responsable Inscripto.

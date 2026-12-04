@@ -369,7 +369,7 @@ const HERRAMIENTA = {
     properties: {
       es_comprobante_valido: {
         type: 'boolean',
-        description: 'true solo si es un comprobante de transferencia/pago (banco, billetera, ticket de pago). false para fotos de productos, chats, memes, facturas, listas de precios, etc.',
+        description: 'true SOLO si es el comprobante de una transferencia o pago YA HECHO (banco, billetera virtual, MODO, Mercado Pago, depósito), con monto visible. false para todo lo demás: remitos, facturas, tickets o boletas de compra, notas de pedido, presupuestos, listas de precios, capturas de saldo o de movimientos, pantallas de transferencia sin confirmar, fotos de productos, chats, memes, documentos, etc.',
       },
       cuenta_id_coincidente: {
         type: ['string', 'null'],
@@ -414,6 +414,8 @@ function armarSystemPrompt(cuentasCfg) {
     '- Distinguí bien ORIGEN (quien envía / "De" / "Desde") de RECEPTOR (quien recibe / "Para" / "A" / "Destino").',
     '- cuenta_id_coincidente solo puede ser un id de la lista, y solo si algún dato del RECEPTOR (alias, CBU/CVU, CUIT o titular) coincide con las pistas de esa cuenta. Si el receptor no se ve, no coincide o hay dudas: null y explicá en motivo_duda.',
     '- Si la imagen está cortada, borrosa o no es un comprobante, decilo en motivo_duda.',
+    '- Un REMITO, una FACTURA, un ticket o boleta de compra, una nota de pedido o un presupuesto NO son comprobantes de pago aunque tengan montos: es_comprobante_valido=false.',
+    '- Ante la duda de si es un comprobante de pago, es_comprobante_valido=false.',
     '- Montos argentinos: el punto separa miles y la coma decimales.',
     '',
     'CUENTAS DESTINO VÁLIDAS (JSON):',
