@@ -60,8 +60,8 @@ const CFG = {
   precioOutputMTok: num(env.PRECIO_OUTPUT_MTOK, 0.5),
   // IA más inteligente: solo para los pedidos de factura dudosos
   modeloFuerte: env.CLAUDE_MODEL_FUERTE === 'no' ? null : env.CLAUDE_MODEL_FUERTE || 'claude-sonnet-5-5',
-  precioFuerteIn: num(env.PRECIO_FUERTE_INPUT_MTOK, 3),
-  precioFuerteOut: num(env.PRECIO_FUERTE_OUTPUT_MTOK, 15),
+  precioFuerteIn: num(env.PRECIO_FUERTE_INPUT_MTOK, 2),
+  precioFuerteOut: num(env.PRECIO_FUERTE_OUTPUT_MTOK, 10),
   limiteDiarioUsd: num(env.LIMITE_DIARIO_USD, 1), // por usuario
 
 
