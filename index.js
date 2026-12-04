@@ -195,7 +195,7 @@ class Espacio {
     this.configPath = path.join(this.dir, 'config.json');
     this.mensajesPath = path.join(this.dir, 'mensajes.jsonl'); // fotos/PDF recibidos, para poder releerlos
     this.comprobantes = new Map();
-    this.procesados = { hashes: {}, operaciones: {}, gasto: {} };
+    this.procesados = { hashes: {}, operaciones: {}, gasto: {}, gastoTipo: {} };
     this.cuentasCfg = normalizarCuentas({});
     this.cfg = {};
     // WhatsApp
@@ -217,7 +217,7 @@ class Espacio {
         .filter(Boolean)
     );
     this.cuentasCfg = normalizarCuentas(await leerJson(this.cuentasPath, {}));
-    this.procesados = { hashes: {}, operaciones: {}, gasto: {}, ...(await leerJson(this.procesadosPath, {})) };
+    this.procesados = { hashes: {}, operaciones: {}, gasto: {}, gastoTipo: {}, ...(await leerJson(this.procesadosPath, {})) };
     this.comprobantes.clear();
     try {
       const txt = await fsp.readFile(this.registroPath, 'utf8');
@@ -270,6 +270,24 @@ class Espacio {
   }
   gastoHoy() {
     return this.procesados.gasto[hoy()] || 0;
+  }
+  // Suma lo que se gastó en Claude, separado por tipo ('comprobantes' o 'facturas')
+  sumarGastoIA(tipo, usd) {
+    const d = hoy();
+    this.procesados.gasto[d] = this.gastoHoy() + usd;
+    const t = (this.procesados.gastoTipo ||= {})[d] ||= {};
+    t[tipo] = (t[tipo] || 0) + usd;
+  }
+  // Gasto en IA de los últimos 30 días, para el panel de mini apps
+  resumenGastoIA() {
+    const dias = {};
+    const desde = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+    for (const [d, total] of Object.entries(this.procesados.gasto || {})) {
+      if (d < desde) continue;
+      const t = this.procesados.gastoTipo?.[d] || {};
+      dias[d] = { total: +total.toFixed(5), comprobantes: +(t.comprobantes || 0).toFixed(5), facturas: +(t.facturas || 0).toFixed(5) };
+    }
+    return { limiteDiario: CFG.limiteDiarioUsd, dias };
   }
   vinculado() {
     try {
@@ -453,7 +471,7 @@ async function analizarConClaude(bloqueMedia, esp) {
 
   const uso = res.usage || {};
   const costo = ((uso.input_tokens || 0) * CFG.precioInputMTok + (uso.output_tokens || 0) * CFG.precioOutputMTok) / 1_000_000;
-  esp.procesados.gasto[hoy()] = esp.gastoHoy() + costo;
+  esp.sumarGastoIA('comprobantes', costo);
 
   const bloque = res.content.find((b) => b.type === 'tool_use');
   if (!bloque) throw new Error('Claude no devolvió el JSON esperado');
@@ -2160,7 +2178,7 @@ async function main() {
     espacios,
     log,
     acciones: accionesNube,
-    extraEstado: (esp) => ({ actualizacion: estadoActualizacion.hay || null, modulos: { facturas: tieneFacturas(esp) } }),
+    extraEstado: (esp) => ({ actualizacion: estadoActualizacion.hay || null, modulos: { facturas: tieneFacturas(esp) }, ia: esp.resumenGastoIA() }),
     facturas: { activa: tieneFacturas, listar: pf.listar, boleta: pf.boleta },
   });
   pf.configurar({
@@ -2172,9 +2190,7 @@ async function main() {
     modeloFuerte: CFG.modeloFuerte,
     precioFuerteIn: CFG.precioFuerteIn,
     precioFuerteOut: CFG.precioFuerteOut,
-    sumarGasto: (esp, usd) => {
-      esp.procesados.gasto[hoy()] = esp.gastoHoy() + usd;
-    },
+    sumarGasto: (esp, usd) => esp.sumarGastoIA('facturas', usd),
     // Fotos guardadas de clientes desde una fecha (para buscar tickets en "Revisar el mes")
     fotosGuardadas: async (esp, desde) => {
       const txt = await fsp.readFile(esp.mensajesPath, 'utf8').catch(() => '');
