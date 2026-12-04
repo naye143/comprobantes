@@ -617,15 +617,28 @@ async function vistaLogin() {
   });
   $app.querySelector('form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const r = await fetch('api/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ usuario: document.getElementById('usr').value, clave: document.getElementById('clave').value }),
-    });
-    if (r.ok) {
-      location.hash = '#/';
-      router();
-    } else toast((await r.json().catch(() => ({}))).error || 'No se pudo entrar');
+    const b = e.target.querySelector('button[type=submit]');
+    b.disabled = true;
+    b.textContent = 'Entrando…';
+    try {
+      const r = await fetch('api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ usuario: document.getElementById('usr').value, clave: document.getElementById('clave').value }),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (r.ok) {
+        // Se recarga la página entera: así arranca limpia con la sesión nueva (antes a veces se quedaba cargando)
+        location.replace(location.pathname + '#/');
+        location.reload();
+        return;
+      }
+      toast((await r.json().catch(() => ({}))).error || 'No se pudo entrar');
+    } catch {
+      toast('No hubo respuesta. Revisá la conexión y probá de nuevo.');
+    }
+    b.disabled = false;
+    b.textContent = 'Entrar';
   });
 }
 
@@ -1130,7 +1143,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '26';
+const VERSION_APP = '27';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1154,7 +1167,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=26';
+          s.src = 'nube-web.js?v=27';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
