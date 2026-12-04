@@ -22,6 +22,57 @@ const RE_FACTURA_ENVIADA = /(te (mando|paso|env[ií]o) (la )?factura|ah[ií] (va
 // Un PDF que manda el local cuenta como factura solo si su nombre lo parece (no presupuestos, remitos, listas…)
 // Las facturas de ARCA/AFIP suelen llamarse CUIT_tipo_puntoDeVenta_numero (ej 20940100055_001_00003_00001906.pdf)
 const pdfEsFactura = (nombre) => !/presupuesto|remito|pedido|cat[aá]logo|lista|precio|cotiz/i.test(nombre) && (/factura|\bfc\b|\bfact\b/i.test(nombre) || /\d{11}_\d{3}_\d{5}_\d{8}/.test(nombre));
+// CUIT/CUIL: el último número es de control. Si no cierra, la IA lo leyó mal (o el cliente lo escribió mal)
+export function cuitValido(c) {
+  const d = String(c || '').replace(/\D/g, '');
+  if (d.length !== 11) return false;
+  const p = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2];
+  const s = p.reduce((t, x, i) => t + x * Number(d[i]), 0);
+  let v = 11 - (s % 11);
+  if (v === 11) v = 0;
+  if (v === 10) return false;
+  return v === Number(d[10]);
+}
+const formatoCuit = (c) => {
+  const d = String(c || '').replace(/\D/g, '');
+  return d.length === 11 ? `${d.slice(0, 2)}-${d.slice(2, 10)}-${d.slice(10)}` : String(c || '');
+};
+
+// Correcciones que hizo la dueña: se le muestran a la IA como ejemplos para que no repita el error
+function aprender(esp, ej) {
+  const d = cargar(esp).datos;
+  d.aprendizajes = [...(d.aprendizajes || []), { ...ej, fecha: new Date().toISOString() }].slice(-25);
+}
+function textoAprendizajes(esp) {
+  const a = cargar(esp).datos.aprendizajes || [];
+  if (!a.length) return '';
+  const l = a.map((x) => {
+    const chat = (x.mensajes || []).slice(-4).map((m) => String(m).replace(/^\[[^\]]*\]\s*/, '').slice(0, 160)).join(' | ');
+    if (x.t === 'no_era') return `- NO era pedido de factura (lo anotaste mal). Chat: ${chat || '(solo foto)'}${x.detalle ? ` · Foto: ${x.detalle}` : ''}`;
+    return `- Corrección de "${x.campo}": pusiste "${x.ia || '(vacío)'}" y lo correcto era "${x.bien}". Chat: ${chat || '(solo foto)'}`;
+  });
+  return `\n\nCORRECCIONES QUE HIZO LA DUEÑA EN PEDIDOS ANTERIORES (aprendé de esto y no repitas esos errores):\n${l.join('\n')}`;
+}
+
+export function editar(esp, id, cambios) {
+  const f = cargar(esp).datos.facturas.find((x) => String(x.id) === String(id));
+  if (!f) throw new Error('No encontrada');
+  const campos = { cliente: 'cliente_nombre_o_razon_social', cuit: 'cuit', condicion_iva: 'condicion_iva', monto: 'monto_total' };
+  for (const [k, campo] of Object.entries(campos)) {
+    if (cambios[k] === undefined) continue;
+    let v = String(cambios[k] || '').trim().slice(0, 120);
+    if (k === 'cuit') v = formatoCuit(v);
+    if (k === 'condicion_iva' && !CONDICIONES.includes(v)) continue;
+    if (v === String(f[campo] || '')) continue;
+    aprender(esp, { t: 'corregido', campo: k, ia: f[campo] || '', bien: v, mensajes: f.mensajes || [] });
+    f[campo] = v;
+  }
+  f.dudoso = false;
+  f.motivo_duda = '';
+  f.actualizado_en = new Date().toISOString();
+  guardar(esp);
+}
+
 const CONDICIONES = ['Responsable Inscripto', 'Monotributo', 'Consumidor Final', 'Exento', 'No especificado'];
 
 // ---------- Datos de cada usuario ----------
@@ -83,6 +134,7 @@ export function listar(esp) {
       contacto: f.nombre_contacto || '',
       telefono: f.telefono || '',
       cuit: f.cuit || '',
+      cuit_ok: !f.cuit || cuitValido(f.cuit),
       condicion_iva: f.condicion_iva || '',
       detalle: f.detalle_boleta || '',
       monto: f.monto_total || '',
@@ -105,11 +157,12 @@ export function cambiarEstado(esp, id, estado) {
   guardar(esp);
 }
 
-export function borrar(esp, id) {
+export function borrar(esp, id, noEra = false) {
   const d = cargar(esp).datos;
   const i = d.facturas.findIndex((x) => String(x.id) === String(id));
   if (i < 0) throw new Error('No encontrada');
   const [f] = d.facturas.splice(i, 1);
+  if (noEra) aprender(esp, { t: 'no_era', mensajes: f.mensajes || [], detalle: f.detalle_boleta || '' });
   guardar(esp);
   if (f.boleta && !d.facturas.some((x) => x.boleta === f.boleta)) fsp.rm(path.join(dirBoletas(esp), path.basename(f.boleta)), { force: true }).catch(() => {});
 }
@@ -276,22 +329,41 @@ async function analizarChat(esp, jid, opts = {}) {
     if (b) fotos.push({ archivo: ft.archivo, b, ts: ft.ts });
   }
   fotos.push(...extra);
-  const contenido = [{ type: 'text', text: `${INSTRUCCIONES}\n\nTeléfono del chat: ${c.telefono || jid.split('@')[0]}\n\n${lineasAntes.length ? `--- DÍAS ANTERIORES (solo para contexto: si el cliente hoy recuerda o reclama una factura, buscá acá el ticket, el monto o los datos) ---\n${lineasAntes.join('\n')}\n\n` : ''}--- MENSAJES DE ESE DÍA (del más viejo al más nuevo) ---\n${lineas.join('\n') || '(no hay mensajes de texto guardados de ese día: decidí por las fotos)'}` }];
+  const contenido = [{ type: 'text', text: `${INSTRUCCIONES}${textoAprendizajes(esp)}\n\nTeléfono del chat: ${c.telefono || jid.split('@')[0]}\n\n${lineasAntes.length ? `--- DÍAS ANTERIORES (solo para contexto: si el cliente hoy recuerda o reclama una factura, buscá acá el ticket, el monto o los datos) ---\n${lineasAntes.join('\n')}\n\n` : ''}--- MENSAJES DE ESE DÍA (del más viejo al más nuevo) ---\n${lineas.join('\n') || '(no hay mensajes de texto guardados de ese día: decidí por las fotos)'}` }];
   fotos.forEach((ft, i) => {
     contenido.push({ type: 'text', text: `Foto ${i + 1} (mandada el ${fechaCorta(ft.ts)}):` });
     contenido.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: ft.b.toString('base64') } });
   });
-  const res = await ctx.claude().messages.create({
-    model: ctx.modelo,
-    max_tokens: 600,
-    tools: [HERRAMIENTA],
-    tool_choice: { type: 'tool', name: HERRAMIENTA.name },
-    messages: [{ role: 'user', content: contenido }],
-  });
-  const u = res.usage || {};
-  ctx.sumarGasto(esp, ((u.input_tokens || 0) * ctx.precioIn + (u.output_tokens || 0) * ctx.precioOut) / 1e6);
-  const r = res.content.find((b) => b.type === 'tool_use')?.input;
-  if (!r) throw new Error('Claude no devolvió los datos');
+  const preguntar = async (modelo, pIn, pOut) => {
+    const res = await ctx.claude().messages.create({
+      model: modelo,
+      max_tokens: 800,
+      tools: [HERRAMIENTA],
+      tool_choice: { type: 'tool', name: HERRAMIENTA.name },
+      messages: [{ role: 'user', content: contenido }],
+    });
+    const u = res.usage || {};
+    ctx.sumarGasto(esp, ((u.input_tokens || 0) * pIn + (u.output_tokens || 0) * pOut) / 1e6);
+    const x = res.content.find((b) => b.type === 'tool_use')?.input;
+    if (!x) throw new Error('Claude no devolvió los datos');
+    return x;
+  };
+  let r = await preguntar(ctx.modelo, ctx.precioIn, ctx.precioOut);
+  const cuitMal = (x) => x.cuit && !cuitValido(x.cuit);
+  // Si la IA rápida duda (o el CUIT no cierra), lo mira la IA más inteligente
+  if (ctx.modeloFuerte && (!r.es_seguro || (r.pidio_factura && cuitMal(r)))) {
+    try {
+      r = await preguntar(ctx.modeloFuerte, ctx.precioFuerteIn, ctx.precioFuerteOut);
+      r.revisado_fuerte = true;
+    } catch (e) {
+      ctx.log.warn(`[${esp.id}] Facturas: la IA más inteligente no respondió (${e.message}); queda lo de la rápida`);
+    }
+  }
+  if (r.cuit) r.cuit = formatoCuit(r.cuit);
+  if (r.pidio_factura && cuitMal(r)) {
+    r.es_seguro = false;
+    r.motivo_duda = `El CUIT ${r.cuit} no es válido (algún número está mal leído o mal escrito). Revisalo antes de facturar.`;
+  }
   if (!r.pidio_factura && r.es_seguro) return 'nada';
 
   const dudoso = !r.es_seguro;

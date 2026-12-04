@@ -257,7 +257,15 @@
       N.facturas = N.facturas.filter((x) => x.id !== body.id);
       await ref('facturas/' + body.id).delete().catch(() => {});
       await ref('boletas/' + body.id).delete().catch(() => {});
-      col('pedidos').add({ tipo: 'factura_borrar', id: body.id, creado: Date.now(), hecho: false }).catch(() => {});
+      col('pedidos').add({ tipo: 'factura_borrar', id: body.id, noEra: Boolean(body.noEra), creado: Date.now(), hecho: false }).catch(() => {});
+      return { ok: true };
+    }
+    if (p === '/api/facturas/editar') {
+      const f = N.facturas.find((x) => x.id === body.id);
+      const c = body.cambios || {};
+      if (f) Object.assign(f, c, { dudoso: false, motivo_duda: '' });
+      await ref('facturas/' + body.id).update({ ...c, dudoso: false, motivo_duda: '' }).catch(() => {});
+      col('pedidos').add({ tipo: 'factura_editar', id: body.id, cambios: c, creado: Date.now(), hecho: false }).catch(() => {});
       return { ok: true };
     }
     if (p === '/api/facturas/revisar') return pedido({ tipo: 'factura_revisar' }, 60);

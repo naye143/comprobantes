@@ -102,6 +102,15 @@ async function copiar(texto, que) {
   }
   toast(que + ' copiado');
 }
+function cuitOk(c) {
+  const d = String(c || '').replace(/\D/g, '');
+  if (!d) return true;
+  if (d.length !== 11) return false;
+  const s = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2].reduce((t, x, i) => t + x * Number(d[i]), 0);
+  let v = 11 - (s % 11);
+  if (v === 11) v = 0;
+  return v !== 10 && v === Number(d[10]);
+}
 function tarjetaFactura(f) {
   const foto = srcBoleta(f) ? `<img ${srcBoleta(f)} alt="" loading="lazy">` : '<span>SIN FOTO</span>';
   const cuitNum = String(f.cuit || '').replace(/\D/g, '');
@@ -111,8 +120,8 @@ function tarjetaFactura(f) {
       <div class="r1"><span class="tag${f.estado === 'pendiente' ? ' rev' : ''}">${f.estado === 'pendiente' ? 'Pendiente' : 'Facturada'}</span><span class="t">${esc(fechaF(f.creado_en))}</span></div>
       <div class="m num">${esc(montoF(f.monto))}</div>
       <div class="p">${esc(f.cliente || f.contacto || 'Cliente sin nombre')}</div>
-      <div class="p">${f.cuit ? `CUIT ${esc(f.cuit)}` : 'No pasó CUIT'}${f.condicion_iva && f.condicion_iva !== 'No especificado' ? ' · ' + esc(f.condicion_iva) : ''}</div>
-      ${f.dudoso && f.estado === 'pendiente' ? `<div class="why">No es seguro que pida factura. ${esc(f.motivo_duda || '')}</div>` : ''}
+      <div class="p">${f.cuit ? `CUIT ${esc(f.cuit)}${cuitOk(f.cuit) ? '' : ' <b style="color:#b3261e">⚠️ CUIT inválido</b>'}` : 'No pasó CUIT'}${f.condicion_iva && f.condicion_iva !== 'No especificado' ? ' · ' + esc(f.condicion_iva) : ''}</div>
+      ${f.dudoso && f.estado === 'pendiente' ? `<div class="why">${/^El CUIT/.test(f.motivo_duda || '') ? '' : 'No es seguro que pida factura. '}${esc(f.motivo_duda || '')}</div>` : ''}
       <div class="acts">
         ${f.estado === 'pendiente' ? `<button class="btn pri" data-fest="facturada" data-fid="${esc(f.id)}">✓ Facturada</button>` : `<button class="btn" data-fest="pendiente" data-fid="${esc(f.id)}">Volver a pendientes</button>`}
         ${cuitNum ? `<button class="btn" data-copiar="${esc(cuitNum)}" data-que="CUIT">Copiar CUIT</button>` : ''}
@@ -216,7 +225,8 @@ async function vistaFactura(id) {
   const fila = (k, v, copia) => (v ? `<div class="dato"><span>${k}</span><span>${esc(v)}${copia ? ` <button class="lnk" data-copiar="${esc(copia)}" data-que="${k}">Copiar</button>` : ''}</span></div>` : '');
   $app.innerHTML = `<div class="top"><a class="icon-btn" href="#/facturas${f.estado === 'facturada' ? '/hechas' : ''}" aria-label="Volver">${ICON.back}</a><h1>${esc(montoF(f.monto))}</h1></div>
     <div class="det"><div class="det-izq">
-    ${f.dudoso && f.estado === 'pendiente' ? `<div class="warn" style="margin:12px 16px 0">No es seguro que pida factura. ${esc(f.motivo_duda || '')}</div>` : ''}
+    ${f.dudoso && f.estado === 'pendiente' ? `<div class="warn" style="margin:12px 16px 0">${/^El CUIT/.test(f.motivo_duda || '') ? '' : 'No es seguro que pida factura. '}${esc(f.motivo_duda || '')}</div>` : ''}
+    ${f.cuit && !cuitOk(f.cuit) ? `<div class="warn" style="margin:12px 16px 0">⚠️ El CUIT ${esc(f.cuit)} no es válido: algún número está mal. Corregilo antes de facturar.</div>` : ''}
     <div class="datos">
       ${fila('Cliente', f.cliente || f.contacto, f.cliente)}
       ${fila('CUIT / CUIL', f.cuit, cuitNum)}
@@ -229,12 +239,51 @@ async function vistaFactura(id) {
     </div>
     <div class="bar-acts" style="padding:12px 16px">
       ${f.estado === 'pendiente' ? `<button class="btn pri big" data-fest="facturada" data-fid="${esc(f.id)}">✓ Marcar como facturada</button>` : `<button class="btn big" data-fest="pendiente" data-fid="${esc(f.id)}">Volver a pendientes</button>`}
-      <button class="btn peligro big" data-fborrar="${esc(f.id)}">${ICON.trash}Descartar</button>
+      <button class="btn big" id="f-editar">✏️ Corregir datos</button>
+      <button class="btn peligro big" id="f-noera">No era factura</button>
     </div>
+    <form id="f-form" hidden style="padding:0 16px 16px;display:grid;gap:10px">
+      <small style="opacity:.75">Lo que corrijas también le sirve a la app para aprender y no repetir el error.</small>
+      <label>Cliente / razón social<input name="cliente" value="${esc(f.cliente || '')}" style="width:100%;font-size:16px;padding:8px"></label>
+      <label>CUIT<input name="cuit" inputmode="numeric" value="${esc(f.cuit || '')}" style="width:100%;font-size:16px;padding:8px"></label>
+      <label>Condición IVA<select name="condicion_iva" style="width:100%;font-size:16px;padding:8px">${['Responsable Inscripto', 'Monotributo', 'Consumidor Final', 'Exento', 'No especificado'].map((c) => `<option${c === (f.condicion_iva || 'No especificado') ? ' selected' : ''}>${c}</option>`).join('')}</select></label>
+      <label>Total<input name="monto" inputmode="decimal" value="${esc(f.monto || '')}" style="width:100%;font-size:16px;padding:8px"></label>
+      <button class="btn pri big" type="submit">Guardar</button>
+    </form>
     ${f.mensajes?.length ? `<details class="chats" style="margin:0 16px 16px"><summary>Ver mensajes del chat</summary><pre style="white-space:pre-wrap;font-size:13px">${esc(f.mensajes.join('\n'))}</pre></details>` : ''}
     </div>
     <div class="viewer">${srcBoleta(f) ? `<img ${srcBoleta(f)} alt="Boleta">` : '<p class="empty">Sin foto de la boleta.</p>'}</div></div>`;
   engancharFacturas(() => (location.hash = f.estado === 'pendiente' ? '#/facturas' : '#/facturas/hechas'));
+  const form = document.getElementById('f-form');
+  document.getElementById('f-editar').addEventListener('click', () => {
+    form.hidden = !form.hidden;
+    if (!form.hidden) form.querySelector('input').focus();
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(form));
+    if (d.cuit && !cuitOk(d.cuit) && !confirm('Ese CUIT no parece válido (el último número no cierra). ¿Guardarlo igual?')) return;
+    const cambios = {};
+    for (const k of ['cliente', 'cuit', 'condicion_iva', 'monto']) if (String(d[k] || '') !== String(f[k] || '')) cambios[k] = d[k];
+    if (!Object.keys(cambios).length) return (form.hidden = true);
+    try {
+      await postJson('/api/facturas/editar', { id: f.id, cambios });
+      toast('Guardado. La app lo tiene en cuenta para la próxima');
+      setTimeout(() => vistaFactura(id), 600);
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+  document.getElementById('f-noera').addEventListener('click', async () => {
+    if (!confirm('¿No era un pedido de factura? Se borra y la app aprende para no anotar algo así de nuevo.')) return;
+    try {
+      await postJson('/api/facturas/borrar', { id: f.id, noEra: true });
+      toast('Listo, aprendido');
+      location.hash = '#/facturas';
+    } catch (err) {
+      toast(err.message);
+    }
+  });
 }
 
 // ---------- Agregar a la pantalla de inicio (celu) ----------
@@ -1070,7 +1119,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '22';
+const VERSION_APP = '23';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1094,7 +1143,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=22';
+          s.src = 'nube-web.js?v=23';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);

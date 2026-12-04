@@ -58,6 +58,10 @@ const CFG = {
   maxTokensSalida: num(env.MAX_TOKENS_SALIDA, 700),
   precioInputMTok: num(env.PRECIO_INPUT_MTOK, 0.1),
   precioOutputMTok: num(env.PRECIO_OUTPUT_MTOK, 0.5),
+  // IA más inteligente: solo para los pedidos de factura dudosos
+  modeloFuerte: env.CLAUDE_MODEL_FUERTE === 'no' ? null : env.CLAUDE_MODEL_FUERTE || 'claude-sonnet-5-5',
+  precioFuerteIn: num(env.PRECIO_FUERTE_INPUT_MTOK, 3),
+  precioFuerteOut: num(env.PRECIO_FUERTE_OUTPUT_MTOK, 15),
   limiteDiarioUsd: num(env.LIMITE_DIARIO_USD, 1), // por usuario
 
 
@@ -1582,9 +1586,15 @@ function iniciarServidor() {
               nube.marcarFacturasCambio(esp);
               return enviarJson(res, 200, { ok: true });
             }
+            if (p === '/api/facturas/editar' && req.method === 'POST') {
+              const { id, cambios } = await leerCuerpo(req);
+              pf.editar(esp, String(id || ''), cambios || {});
+              nube.marcarFacturasCambio(esp);
+              return enviarJson(res, 200, { ok: true });
+            }
             if (p === '/api/facturas/borrar' && req.method === 'POST') {
-              const { id } = await leerCuerpo(req);
-              pf.borrar(esp, String(id || ''));
+              const { id, noEra } = await leerCuerpo(req);
+              pf.borrar(esp, String(id || ''), Boolean(noEra));
               nube.marcarFacturasCambio(esp);
               return enviarJson(res, 200, { ok: true });
             }
@@ -1894,8 +1904,13 @@ const accionesNube = {
       nube.marcarFacturasCambio(esp);
       return {};
     }
+    if (p.tipo === 'factura_editar') {
+      pf.editar(esp, String(p.id || ''), p.cambios || {});
+      nube.marcarFacturasCambio(esp);
+      return {};
+    }
     if (p.tipo === 'factura_borrar') {
-      pf.borrar(esp, String(p.id || ''));
+      pf.borrar(esp, String(p.id || ''), Boolean(p.noEra));
       nube.marcarFacturasCambio(esp);
       return {};
     }
@@ -2145,6 +2160,9 @@ async function main() {
     modelo: CFG.modelo,
     precioIn: CFG.precioInputMTok,
     precioOut: CFG.precioOutputMTok,
+    modeloFuerte: CFG.modeloFuerte,
+    precioFuerteIn: CFG.precioFuerteIn,
+    precioFuerteOut: CFG.precioFuerteOut,
     sumarGasto: (esp, usd) => {
       esp.procesados.gasto[hoy()] = esp.gastoHoy() + usd;
     },
