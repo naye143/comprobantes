@@ -11,7 +11,7 @@ const $badge = document.getElementById('badge');
 const $toast = document.getElementById('toast');
 
 const st = { periodo: 'hoy', cuentas: [], timer: null, yo: null };
-const PERIODOS = { hoy: 'Hoy', semana: 'Semana', mes: 'Este mes', '30d': 'Último mes', todo: 'Todo' };
+const PERIODOS = { hoy: 'Hoy', ayer: 'Ayer', semana: 'Semana', mes: 'Este mes', '30d': 'Último mes', todo: 'Todo' };
 // Abierta desde el link (GitHub): los datos vienen de la nube. Abierta en la compu: del programa.
 const NUBE = location.hostname.endsWith('.github.io') || new URLSearchParams(location.search).has('nube');
 const VACIO = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
@@ -355,7 +355,7 @@ async function vistaResumen(silencioso) {
   const max = Math.max(1, ...r.cuentas.map((c) => c.total));
   const fecha = new Date().toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' });
   const conectado = r.whatsapp === 'conectado';
-  const seg = ['hoy', 'semana', 'mes', '30d']
+  const seg = ['hoy', 'ayer', 'semana', 'mes', '30d']
     .map((p) => `<button data-p="${p}" aria-pressed="${p === st.periodo}">${PERIODOS[p]}</button>`)
     .join('');
   const visibles = r.cuentas.filter((c) => c.cant > 0);
@@ -376,7 +376,7 @@ async function vistaResumen(silencioso) {
           )
           .join('')}
       </section>`
-    : `<div class="ok-box">✓ Nada para revisar ${st.periodo === 'hoy' ? 'hoy' : 'en este período'}</div>`;
+    : `<div class="ok-box">✓ Nada para revisar ${st.periodo === 'hoy' ? 'hoy' : st.periodo === 'ayer' ? 'de ayer' : 'en este período'}</div>`;
   $app.innerHTML = `
     <header class="hero">
       <div class="hero-top"><small>${esc(fecha[0].toUpperCase() + fecha.slice(1))}</small><div class="seg" role="group" aria-label="Período">${seg}</div></div>
@@ -422,7 +422,7 @@ async function vistaCuentas() {
   const r = await api('/api/resumen?periodo=' + st.periodo);
   $app.innerHTML = `
     <div class="top"><h1>Cuentas</h1></div>
-    <div class="chips" role="group" aria-label="Período">${['hoy', 'semana', 'mes', '30d']
+    <div class="chips" role="group" aria-label="Período">${['hoy', 'ayer', 'semana', 'mes', '30d']
       .map((p) => `<button class="chip" data-p="${p}" aria-pressed="${p === st.periodo}">${PERIODOS[p]}</button>`)
       .join('')}</div>
     <div class="accs">
@@ -505,7 +505,7 @@ async function vistaLista(cuentaId, silencioso) {
   const total = items.reduce((s, i) => s + (i.monto || 0), 0);
   $app.innerHTML = `
     <div class="top"><a class="icon-btn" href="#/" aria-label="Volver">${ICON.back}</a><h1>${esc(nombre)}</h1></div>
-    ${esRev || esDesc ? '' : `<div class="chips" role="group" aria-label="Período">${['hoy', 'semana', 'mes', '30d', 'todo']
+    ${esRev || esDesc ? '' : `<div class="chips" role="group" aria-label="Período">${['hoy', 'ayer', 'semana', 'mes', '30d', 'todo']
       .map((p) => `<button class="chip" data-p="${p}" aria-pressed="${p === st.periodo}">${PERIODOS[p]}</button>`)
       .join('')}</div>`}
     <p class="resumen-lista">${items.length} ${esDesc ? 'archivo' : 'comprobante'}${items.length === 1 ? '' : 's'}${esRev || esDesc ? '' : ' · ' + plata(total)}</p>
@@ -1218,7 +1218,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '35';
+const VERSION_APP = '36';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();

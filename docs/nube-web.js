@@ -111,6 +111,7 @@
     const d = diaAR(ms);
     const hoy = diaAR(Date.now());
     if (periodo === 'hoy') return d === hoy;
+    if (periodo === 'ayer') return d === diaAR(Date.now() - DIA);
     if (periodo === 'mes') return d.slice(0, 7) === hoy.slice(0, 7);
     if (periodo === 'semana') return Date.now() - ms < 7 * DIA;
     if (periodo === '30d') return Date.now() - ms < 30 * DIA;
