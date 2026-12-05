@@ -51,10 +51,22 @@
     N.uid = u.uid;
     N.usuario = String(u.email || '').split('@')[0];
     // Marca de "usó la app" (cada 5 min mientras está abierta)
-    const visto = () => document.visibilityState === 'visible' && ref('datos/visto').set({ ms: Date.now() }).catch(() => {});
+    // (la compu se entera al instante y empieza a mandar su "sigo prendida"; con la app cerrada no gasta)
+    const visto = () => {
+      if (document.visibilityState !== 'visible') return;
+      N.vistoMs = Date.now();
+      ref('datos/visto').set({ ms: N.vistoMs }).catch(() => {});
+    };
     visto();
     clearInterval(N.vistoTimer);
     N.vistoTimer = setInterval(visto, 5 * 60 * 1000);
+    if (!N.vistoVisible) {
+      N.vistoVisible = true;
+      // al volver a la app (después de tenerla en segundo plano) avisar enseguida, máximo una vez por minuto
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && N.uid && Date.now() - (N.vistoMs || 0) > 60 * 1000) visto();
+      });
+    }
     let primeros = 0;
     // Se reinician las marcas: si quedaban de un ingreso anterior, el login se quedaba "Entrando…" para siempre
     N.c1 = N.c2 = N.c3 = 0;
@@ -175,7 +187,9 @@
   }
   const guardarCuentas = (cuentas) => ref('datos/cuentas').set({ cuentas, actualizado: Date.now() });
 
-  const compuPrendida = () => Boolean(N.estado && Date.now() - (N.estado.visto || 0) < 3 * 60 * 1000);
+  // recién abierta la app, la compu tarda unos segundos en mandar su "sigo prendida": no decir "apagada" antes de tiempo
+  const compuPrendida = () =>
+    Boolean(N.estado && (Date.now() - (N.estado.visto || 0) < 3 * 60 * 1000 || Date.now() - (N.vistoMs || 0) < 20 * 1000));
   const estadoWA = () => (!N.estado ? 'sin conectar la compu' : compuPrendida() ? N.estado.estado : 'compu apagada');
 
   // Le pide algo a la compu y espera la respuesta
