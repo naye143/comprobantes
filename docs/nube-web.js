@@ -278,7 +278,7 @@
       return { ok: true };
     }
     if (p === '/api/facturas/revisar') return pedido({ tipo: 'factura_revisar' }, 60);
-    if (p === '/api/yo') return { modulos: (N.estado && N.estado.modulos) || { facturas: N.facturas.length > 0 }, usuario: N.usuario, nombre: N.usuario, admin: false, whatsapp: estadoWA(), cuentas: N.cuentas.length, nube: true, compu: compuPrendida(), compuNombre: N.estado?.compu || null, usoNube: N.estado?.usoNube || null };
+    if (p === '/api/yo') return { modulos: (N.estado && N.estado.modulos) || { facturas: N.facturas.length > 0 }, usuario: N.usuario, nombre: N.usuario, admin: Boolean(N.estado?.admin), whatsapp: estadoWA(), cuentas: N.cuentas.length, nube: true, compu: compuPrendida(), compuNombre: N.estado?.compu || null, usoNube: N.estado?.usoNube || null };
     if (p === '/api/logout') {
       desuscribir.forEach((f) => f());
       await auth.signOut();
@@ -369,6 +369,8 @@
     if (p === '/api/whatsapp/vincular') return pedido({ tipo: 'vincular', numero: body.numero || '' }, 60);
     if (p === '/api/whatsapp/desvincular') return pedido({ tipo: 'desvincular' }, 60);
     if (p === '/api/releer') return pedido({ tipo: 'releer', horas: body.horas || 5 }, 900);
+    if (p === '/api/usuarios') return pedido({ tipo: 'usuarios', op: 'listar' }, 60);
+    if (p.startsWith('/api/usuarios/')) return pedido({ tipo: 'usuarios', op: p.slice('/api/usuarios/'.length), datos: body }, 90);
     if (p === '/api/grupos' && (opts.method || 'GET') === 'GET') return pedido({ tipo: 'grupos_listar' }, 60);
     if (p === '/api/grupos') return pedido({ tipo: 'grupos_guardar', ids: body.ids || [] }, 60);
     throw new Error('No disponible desde el celu');

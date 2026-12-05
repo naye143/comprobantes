@@ -837,7 +837,7 @@ async function vistaUsuarios() {
   });
   $app.querySelectorAll('[data-borrar]').forEach((b) =>
     b.addEventListener('click', async () => {
-      if (!confirm(`¿Borrar el usuario "${b.dataset.borrar}"? No va a poder entrar más. Sus datos quedan guardados en la compu.`)) return;
+      if (!confirm(`¿Borrar el usuario "${b.dataset.borrar}"? No va a poder entrar más. Sus datos quedan guardados en el servidor.`)) return;
       try {
         await postJson('/api/usuarios/borrar', { usuario: b.dataset.borrar });
         toast('Usuario borrado');
@@ -952,9 +952,9 @@ async function vistaAjustes() {
       <a href="#/ajustes/grupos"><span>Grupos<small>Elegí si querés que se lean comprobantes de algún grupo</small></span><span aria-hidden="true">›</span></a>
       ${NUBE ? `<div class="aviso-nube"><b>${yo.compu ? '🟢 Compu prendida' : '⚪ Compu apagada'}</b><small>${yo.compu ? 'Los comprobantes nuevos entran solos.' : 'Lo que ya llegó lo ves igual. Los nuevos entran cuando la prendas.'}</small></div>` : '<a href="#/ajustes/celu"><span>App en el celu<small>Ver los comprobantes desde cualquier lado</small></span><span aria-hidden="true">›</span></a>'}
       ${yo.admin ? '<a href="#/ajustes/usuarios"><span>Usuarios<small>Crear o borrar usuarios</small></span><span aria-hidden="true">›</span></a>' : ''}
-      ${yo.admin ? '<a href="#/ajustes/claves"><span>Claves del servidor<small>Clave de Claude</small></span><span aria-hidden="true">›</span></a>' : ''}
-      ${yo.admin ? '<a href="#/ajustes/actualizacion"><span>Actualizaciones<small>Se actualiza sola desde GitHub</small></span><span aria-hidden="true">›</span></a>' : ''}
-      ${yo.admin ? '<a href="#/ajustes/registro"><span>Registro<small>Lo que hizo el programa (para revisar problemas)</small></span><span aria-hidden="true">›</span></a>' : ''}
+      ${yo.admin && !NUBE ? '<a href="#/ajustes/claves"><span>Claves del servidor<small>Clave de Claude</small></span><span aria-hidden="true">›</span></a>' : ''}
+      ${yo.admin && !NUBE ? '<a href="#/ajustes/actualizacion"><span>Actualizaciones<small>Se actualiza sola desde GitHub</small></span><span aria-hidden="true">›</span></a>' : ''}
+      ${yo.admin && !NUBE ? '<a href="#/ajustes/registro"><span>Registro<small>Lo que hizo el programa (para revisar problemas)</small></span><span aria-hidden="true">›</span></a>' : ''}
       ${NUBE ? '' : '<a href="#/ajustes/clave"><span>Cambiar contraseña</span><span aria-hidden="true">›</span></a>'}
       ${NUBE && !yaInstalada() ? '<button class="item" id="inst"><span>Agregar a la pantalla de inicio<small>Para abrirla con un toque, como una app</small></span><span aria-hidden="true">›</span></button>' : ''}
       <button class="item" id="salir"><span>Cerrar sesión</span><span aria-hidden="true">›</span></button>
@@ -1218,7 +1218,7 @@ async function compartir(i) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '36';
+const VERSION_APP = '37';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
