@@ -503,6 +503,10 @@ async function vistaLista(cuentaId, silencioso) {
   if (!silencioso) $app.innerHTML = `<div class="top"><a class="icon-btn" href="#/" aria-label="Volver">${ICON.back}</a><h1>${esc(nombre)}</h1></div><div class="skel"></div><div class="skel"></div>`;
   const { items } = await api(`/api/comprobantes?cuenta=${encodeURIComponent(cuentaId)}&periodo=${periodo}`);
   const total = items.reduce((s, i) => s + (i.monto || 0), 0);
+  if (sel.cuenta && sel.cuenta !== cuentaId) salirSeleccion();
+  const puedeElegir = !esRev && !esDesc && items.some((i) => i.tiene_archivo);
+  const eligiendo = puedeElegir && sel.cuenta === cuentaId;
+  if (eligiendo) for (const h of [...sel.hashes]) if (!items.some((i) => i.hash === h)) sel.hashes.delete(h);
   $app.innerHTML = `
     <div class="top"><a class="icon-btn" href="#/" aria-label="Volver">${ICON.back}</a><h1>${esc(nombre)}</h1></div>
     ${esRev || esDesc ? '' : `<div class="chips" role="group" aria-label="Período">${['hoy', 'ayer', 'semana', 'mes', '30d', 'todo']
@@ -511,7 +515,9 @@ async function vistaLista(cuentaId, silencioso) {
     <p class="resumen-lista">${items.length} ${esDesc ? 'archivo' : 'comprobante'}${items.length === 1 ? '' : 's'}${esRev || esDesc ? '' : ' · ' + plata(total)}</p>
     ${esDesc ? `<p class="resumen-lista">Fotos y archivos que no son comprobantes de pago (productos, tickets, remitos…). Si alguno sí era, abrilo y asignale la cuenta.</p>
       ${items.length ? `<div style="padding:10px 16px 0"><button class="btn peligro" id="borrar-todo">Eliminar todas (${items.length})</button></div>` : ''}` : ''}
-    <div class="list">${items.map(tarjeta).join('') || `<p class="empty">${esRev ? '✓ No hay nada para revisar.' : esDesc ? 'No hay nada descartado.' : 'No hay comprobantes en este período.'}</p>`}</div>
+    ${puedeElegir && !eligiendo ? `<div class="sel-barra"><button class="btn" id="sel-empezar">${ICON.share}Elegir varios para compartir</button></div>` : ''}
+    ${eligiendo ? `<div class="sel-barra fija"><button class="btn" id="sel-todos">Todos</button><button class="btn pri" id="sel-compartir">${ICON.share}Compartir</button><button class="btn" id="sel-cancelar">Cancelar</button></div>` : ''}
+    <div class="list">${(eligiendo ? items.filter((i) => i.tiene_archivo).map(filaSel) : items.map(tarjeta)).join('') || `<p class="empty">${esRev ? '✓ No hay nada para revisar.' : esDesc ? 'No hay nada descartado.' : 'No hay comprobantes en este período.'}</p>`}</div>
     ${esRev ? '<p style="text-align:center;padding:0 16px 24px"><a href="#/c/descartados" style="font-size:14px;font-weight:600">Ver fotos descartadas (no eran comprobantes)</a></p>' : ''}`;
   $app.querySelectorAll('.chip').forEach((b) =>
     b.addEventListener('click', () => {
@@ -519,7 +525,13 @@ async function vistaLista(cuentaId, silencioso) {
       vistaLista(cuentaId);
     })
   );
-  engancharCompartir(items, () => vistaLista(cuentaId));
+  document.getElementById('sel-empezar')?.addEventListener('click', () => {
+    salirSeleccion();
+    sel.cuenta = cuentaId;
+    vistaLista(cuentaId, true);
+  });
+  if (eligiendo) engancharSeleccion(items, cuentaId);
+  else engancharCompartir(items, () => vistaLista(cuentaId));
   document.getElementById('borrar-todo')?.addEventListener('click', async () => {
     if (!confirm(`¿Eliminar las ${items.length} para siempre? Revisá antes que ninguna sea un comprobante.`)) return;
     if (await borrar(items.map((i) => i.hash))) vistaLista(cuentaId);
@@ -1194,31 +1206,129 @@ async function vistaCelu() {
 }
 
 // ---------- Compartir (a WhatsApp del proveedor, etc.) ----------
-async function compartir(i) {
-  try {
-    const blob = await blobArch(i.hash);
-    const ext = i.mime === 'application/pdf' ? 'pdf' : (i.mime.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
-    const nombre = `comprobante_${(i.monto ?? 'sin-monto').toString().replace('.', ',')}_${i.hash.slice(0, 6)}.${ext}`;
-    const archivo = new File([blob], nombre, { type: i.mime });
-    if (navigator.canShare && navigator.canShare({ files: [archivo] })) {
-      await navigator.share({ files: [archivo] });
-      return;
-    }
-    // Sin "compartir" (ej: compu, o http sin candado): se descarga
+async function archivoDe(i) {
+  const blob = await blobArch(i.hash);
+  const ext = i.mime === 'application/pdf' ? 'pdf' : (i.mime.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
+  const nombre = `comprobante_${(i.monto ?? 'sin-monto').toString().replace('.', ',')}_${i.hash.slice(0, 6)}.${ext}`;
+  return new File([blob], nombre, { type: i.mime });
+}
+async function compartirArchivos(archivos) {
+  if (navigator.canShare && navigator.canShare({ files: archivos })) {
+    await navigator.share({ files: archivos });
+    return;
+  }
+  // Sin "compartir" (ej: compu, o http sin candado): se descargan
+  for (const f of archivos) {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = nombre;
+    a.href = URL.createObjectURL(f);
+    a.download = f.name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    toast('Descargado. Para compartir directo, abrí la app desde el celu.');
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  toast(archivos.length === 1 ? 'Descargado. Para compartir directo, abrí la app desde el celu.' : `Descargados ${archivos.length}. Para compartir directo, abrí la app desde el celu.`);
+}
+async function compartir(i) {
+  try {
+    await compartirArchivos([await archivoDe(i)]);
   } catch (e) {
     if (e.name !== 'AbortError') toast('No se pudo compartir: ' + e.message);
   }
 }
 
+// ---------- Elegir varios comprobantes de una cuenta y compartirlos juntos ----------
+const MAX_COMPARTIR = 30; // WhatsApp manda hasta 30 por envío
+const sel = { cuenta: null, hashes: new Set(), archivos: new Map() };
+function prepararArchivo(i) {
+  if (!sel.archivos.has(i.hash)) sel.archivos.set(i.hash, archivoDe(i).catch((e) => (sel.archivos.delete(i.hash), Promise.reject(e))));
+  return sel.archivos.get(i.hash);
+}
+function salirSeleccion() {
+  sel.cuenta = null;
+  sel.hashes.clear();
+  sel.archivos.clear();
+}
+function filaSel(i) {
+  const on = sel.hashes.has(i.hash);
+  return `<label class="sel-fila ${on ? 'on' : ''}"><input type="checkbox" data-sel="${i.hash}" ${on ? 'checked' : ''}>
+    <span class="sel-b"><span class="monto num">${plata(i.monto, i.moneda)}</span><span class="who">${esc(i.pagador || i.remitente || 'Pagador sin identificar')}</span></span>
+    <span class="sel-f">${fechaCorta(i.ts)}</span></label>`;
+}
+function engancharSeleccion(items, cuentaId) {
+  const conArchivo = items.filter((i) => i.tiene_archivo);
+  const $btn = document.getElementById('sel-compartir');
+  let listo = null; // archivos ya preparados, esperando un toque para compartir
+  const actualizar = () => {
+    const n = sel.hashes.size;
+    listo = null;
+    $btn.disabled = !n;
+    $btn.innerHTML = `${ICON.share}Compartir ${n ? `(${n})` : ''}`;
+    document.getElementById('sel-todos').textContent = n === conArchivo.length && n ? 'Ninguno' : 'Todos';
+  };
+  $app.querySelectorAll('[data-sel]').forEach((c) =>
+    c.addEventListener('change', () => {
+      const i = items.find((x) => x.hash === c.dataset.sel);
+      if (c.checked) {
+        sel.hashes.add(i.hash);
+        prepararArchivo(i).catch(() => {});
+      } else sel.hashes.delete(i.hash);
+      c.closest('.sel-fila').classList.toggle('on', c.checked);
+      actualizar();
+    })
+  );
+  document.getElementById('sel-todos').addEventListener('click', () => {
+    const todos = sel.hashes.size !== conArchivo.length || !sel.hashes.size;
+    sel.hashes.clear();
+    if (todos) for (const i of conArchivo) {
+      sel.hashes.add(i.hash);
+      prepararArchivo(i).catch(() => {});
+    }
+    vistaLista(cuentaId, true);
+  });
+  document.getElementById('sel-cancelar').addEventListener('click', () => {
+    salirSeleccion();
+    vistaLista(cuentaId, true);
+  });
+  $btn.addEventListener('click', async () => {
+    try {
+      if (listo) {
+        const a = listo;
+        listo = null;
+        await compartirArchivos(a);
+        actualizar();
+        return;
+      }
+      // en el orden de la lista
+      const elegidos = conArchivo.filter((i) => sel.hashes.has(i.hash));
+      if (elegidos.length > MAX_COMPARTIR) {
+        toast(`WhatsApp deja mandar hasta ${MAX_COMPARTIR} juntos. Elegí menos y mandalos en dos veces.`);
+        return;
+      }
+      $btn.disabled = true;
+      $btn.textContent = 'Preparando…';
+      const t0 = Date.now();
+      const archivos = await Promise.all(elegidos.map(prepararArchivo));
+      $btn.disabled = false;
+      if (Date.now() - t0 < 1500) {
+        await compartirArchivos(archivos); // ya estaban listos: se comparte enseguida
+        actualizar();
+      } else {
+        // tardó en bajarlos: el celu pide un toque nuevo para abrir "compartir"
+        listo = archivos;
+        $btn.innerHTML = `${ICON.share}Listo: tocá para compartir (${archivos.length})`;
+      }
+    } catch (e) {
+      $btn.disabled = false;
+      if (e.name !== 'AbortError') toast('No se pudo compartir: ' + e.message);
+      actualizar();
+    }
+  });
+  actualizar();
+}
+
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '39';
+const VERSION_APP = '40';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1242,7 +1352,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=39';
+          s.src = 'nube-web.js?v=40';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);

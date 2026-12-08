@@ -218,3 +218,13 @@ a.chip { text-decoration: none; display: inline-flex; align-items: center; }
 /* Aviso de WhatsApp: discreto */
 #alerta-wa { position: sticky; top: 0; z-index: 50; display: none; align-items: center; gap: 10px; margin: 8px 12px; padding: 8px 12px; border-radius: 12px; background: #FDF1EF; border: 1px solid #F3C9C2; color: #8C2A1E; font-size: 13.5px; line-height: 1.35; text-decoration: none; }
 #alerta-wa .x { margin-left: auto; background: none; border: 0; color: inherit; font-size: 18px; cursor: pointer; padding: 0 4px; }
+
+/* Elegir varios comprobantes para compartir */
+.sel-barra { display: flex; gap: 8px; padding: 8px 16px 0; flex-wrap: wrap; }
+.sel-barra.fija { position: sticky; top: 0; z-index: 5; background: var(--bg); padding-bottom: 8px; border-bottom: 1px solid var(--bd); }
+.sel-barra.fija #sel-compartir { flex: 1; justify-content: center; }
+.sel-fila { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--bd); border-radius: 14px; background: var(--bg); cursor: pointer; }
+.sel-fila.on { border-color: var(--acc); background: #FBF3F6; }
+.sel-fila input { width: 22px; height: 22px; accent-color: var(--acc); flex: none; }
+.sel-b { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.sel-f { font-size: 13px; color: var(--tx2); flex: none; }
