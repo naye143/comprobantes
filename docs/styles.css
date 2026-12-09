@@ -120,7 +120,7 @@ select.btn { padding-right: 8px; max-width: 100%; }
 .login label { font-weight: 600; }
 
 /* Navegación inferior */
-.nav { position: fixed; bottom: 0; left: 0; right: 0; z-index: 10; display: flex; justify-content: space-around; background: rgba(255,255,255,.97); border-top: 1px solid var(--bd); padding: 8px 8px calc(10px + env(safe-area-inset-bottom)); }
+.nav { position: fixed; bottom: 0; left: 0; right: 0; z-index: 10; transform: translateZ(0); -webkit-backface-visibility: hidden; backface-visibility: hidden; will-change: transform; display: flex; justify-content: space-around; background: rgba(255,255,255,.97); border-top: 1px solid var(--bd); padding: 8px 8px calc(10px + env(safe-area-inset-bottom)); }
 .nav[hidden] { display: none; }
 .nav a { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 64px; min-height: 44px; font-size: 11px; font-weight: 500; color: var(--tx2); text-decoration: none; }
 .nav a[aria-current="page"] { color: var(--acc); font-weight: 700; }
