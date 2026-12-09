@@ -1317,7 +1317,7 @@ async function compartir(i) {
 }
 
 // ---------- Elegir varios comprobantes de una cuenta y compartirlos juntos ----------
-const MAX_COMPARTIR = 30; // WhatsApp manda hasta 30 por envío
+const MAX_COMPARTIR = 10; // el celu (Android/Chrome) deja compartir hasta 10 archivos por vez
 const sel = { cuenta: null, hashes: new Set(), archivos: new Map() };
 function prepararArchivo(i) {
   if (!sel.archivos.has(i.hash)) sel.archivos.set(i.hash, archivoDe(i).catch((e) => (sel.archivos.delete(i.hash), Promise.reject(e))));
@@ -1338,9 +1338,11 @@ function engancharSeleccion(items, cuentaId) {
   const conArchivo = items.filter((i) => i.tiene_archivo);
   const $btn = document.getElementById('sel-compartir');
   let listo = null; // archivos ya preparados, esperando un toque para compartir
+  let tanda = null; // si son más de 10, se mandan de a 10: los que faltan
   const actualizar = () => {
     const n = sel.hashes.size;
     listo = null;
+    tanda = null;
     $btn.disabled = !n;
     $btn.innerHTML = `${ICON.share}Compartir ${n ? `(${n})` : ''}`;
     document.getElementById('sel-todos').textContent = n === conArchivo.length && n ? 'Ninguno' : 'Todos';
@@ -1369,29 +1371,35 @@ function engancharSeleccion(items, cuentaId) {
     salirSeleccion();
     vistaLista(cuentaId, true);
   });
+  const textoTanda = () => {
+    const faltan = tanda.length;
+    $btn.innerHTML = `${ICON.share}Mandar los que faltan (${faltan})`;
+  };
   $btn.addEventListener('click', async () => {
     try {
       if (listo) {
         const a = listo;
         listo = null;
         await compartirArchivos(a);
-        actualizar();
+        if (tanda?.length) textoTanda();
+        else actualizar();
         return;
       }
-      // en el orden de la lista
-      const elegidos = conArchivo.filter((i) => sel.hashes.has(i.hash));
-      if (elegidos.length > MAX_COMPARTIR) {
-        toast(`WhatsApp deja mandar hasta ${MAX_COMPARTIR} juntos. Elegí menos y mandalos en dos veces.`);
-        return;
-      }
+      // en el orden de la lista; si son más de 10, de a 10 por vez
+      if (!tanda?.length) tanda = conArchivo.filter((i) => sel.hashes.has(i.hash));
+      const estos = tanda.slice(0, MAX_COMPARTIR);
+      tanda = tanda.slice(MAX_COMPARTIR);
       $btn.disabled = true;
       $btn.textContent = 'Preparando…';
       const t0 = Date.now();
-      const archivos = await Promise.all(elegidos.map(prepararArchivo));
+      const archivos = await Promise.all(estos.map(prepararArchivo));
       $btn.disabled = false;
       if (Date.now() - t0 < 1500) {
         await compartirArchivos(archivos); // ya estaban listos: se comparte enseguida
-        actualizar();
+        if (tanda.length) {
+          textoTanda();
+          toast(`Mandados ${archivos.length}. Tocá de nuevo para mandar los otros ${tanda.length}.`);
+        } else actualizar();
       } else {
         // tardó en bajarlos: el celu pide un toque nuevo para abrir "compartir"
         listo = archivos;
@@ -1399,6 +1407,7 @@ function engancharSeleccion(items, cuentaId) {
       }
     } catch (e) {
       $btn.disabled = false;
+      tanda = null;
       if (e.name !== 'AbortError') toast('No se pudo compartir: ' + e.message);
       actualizar();
     }
@@ -1408,7 +1417,7 @@ function engancharSeleccion(items, cuentaId) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '42';
+const VERSION_APP = '43';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1432,7 +1441,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=42';
+          s.src = 'nube-web.js?v=43';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
