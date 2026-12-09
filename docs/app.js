@@ -1301,9 +1301,53 @@ async function tipoReal(blob, mime) {
   const m = String(mime || '').split(';')[0].trim().toLowerCase().replace('image/jpg', 'image/jpeg');
   return TIPOS_OK[m] ? m : 'image/jpeg';
 }
+// Los PDF se pasan a foto (JPG): algunos celus (Android) no dejan compartir PDF, y así llegan como foto
+let pdfjs = null;
+async function pdfAJpg(blob) {
+  if (!pdfjs) {
+    pdfjs = await import('./pdf.min.mjs?v=4.10.38');
+    pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdf.worker.min.mjs?v=4.10.38', location.href).href;
+  }
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
+  const paginas = [];
+  for (let n = 1; n <= Math.min(doc.numPages, 4); n++) {
+    const pag = await doc.getPage(n);
+    const base = pag.getViewport({ scale: 1 });
+    const vp = pag.getViewport({ scale: Math.min(3, 1400 / base.width) });
+    const c = document.createElement('canvas');
+    c.width = Math.round(vp.width);
+    c.height = Math.round(vp.height);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    await pag.render({ canvasContext: ctx, viewport: vp }).promise;
+    paginas.push(c);
+  }
+  // si tiene varias páginas, van una debajo de la otra en la misma foto
+  const out = document.createElement('canvas');
+  out.width = Math.max(...paginas.map((c) => c.width));
+  out.height = paginas.reduce((t, c) => t + c.height, 0);
+  const ctx = out.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, out.width, out.height);
+  let y = 0;
+  for (const c of paginas) {
+    ctx.drawImage(c, 0, y);
+    y += c.height;
+  }
+  return new Promise((ok, mal) => out.toBlob((b) => (b ? ok(b) : mal(new Error('No se pudo pasar el PDF a foto'))), 'image/jpeg', 0.9));
+}
 async function archivoDe(i) {
-  const blob = await blobArch(i.hash);
-  const tipo = await tipoReal(blob, i.mime);
+  let blob = await blobArch(i.hash);
+  let tipo = await tipoReal(blob, i.mime);
+  if (tipo === 'application/pdf') {
+    try {
+      blob = await pdfAJpg(blob);
+      tipo = 'image/jpeg';
+    } catch {
+      /* si no se puede, se manda el PDF como está */
+    }
+  }
   const nombre = `comprobante_${String(Math.round(i.monto ?? 0) || 'sin-monto')}_${i.hash.slice(0, 6).replace(/[^a-z0-9]/gi, '')}.${TIPOS_OK[tipo]}`;
   return new File([blob], nombre, { type: tipo });
 }
@@ -1446,7 +1490,7 @@ function engancharSeleccion(items, cuentaId) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '45';
+const VERSION_APP = '46';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1470,7 +1514,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=45';
+          s.src = 'nube-web.js?v=46';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
