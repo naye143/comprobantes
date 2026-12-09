@@ -1286,11 +1286,25 @@ async function vistaCelu() {
 }
 
 // ---------- Compartir (a WhatsApp del proveedor, etc.) ----------
+// El celu solo deja compartir algunos tipos (jpg, png, webp, gif, pdf) y con el nombre bien puesto:
+// se mira el contenido real del archivo para no depender de lo que dijo WhatsApp
+const TIPOS_OK = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'application/pdf': 'pdf' };
+async function tipoReal(blob, mime) {
+  const b = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+  const txt = String.fromCharCode(...b);
+  if (txt.startsWith('%PDF')) return 'application/pdf';
+  if (b[0] === 0xff && b[1] === 0xd8) return 'image/jpeg';
+  if (b[0] === 0x89 && txt.slice(1, 4) === 'PNG') return 'image/png';
+  if (txt.startsWith('RIFF') && txt.slice(8, 12) === 'WEBP') return 'image/webp';
+  if (txt.startsWith('GIF8')) return 'image/gif';
+  const m = String(mime || '').split(';')[0].trim().toLowerCase().replace('image/jpg', 'image/jpeg');
+  return TIPOS_OK[m] ? m : 'image/jpeg';
+}
 async function archivoDe(i) {
   const blob = await blobArch(i.hash);
-  const ext = i.mime === 'application/pdf' ? 'pdf' : (i.mime.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
-  const nombre = `comprobante_${(i.monto ?? 'sin-monto').toString().replace('.', ',')}_${i.hash.slice(0, 6)}.${ext}`;
-  return new File([blob], nombre, { type: i.mime });
+  const tipo = await tipoReal(blob, i.mime);
+  const nombre = `comprobante_${String(Math.round(i.monto ?? 0) || 'sin-monto')}_${i.hash.slice(0, 6).replace(/[^a-z0-9]/gi, '')}.${TIPOS_OK[tipo]}`;
+  return new File([blob], nombre, { type: tipo });
 }
 async function compartirArchivos(archivos) {
   if (navigator.canShare && navigator.canShare({ files: archivos })) {
@@ -1417,7 +1431,7 @@ function engancharSeleccion(items, cuentaId) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '43';
+const VERSION_APP = '44';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1441,7 +1455,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=43';
+          s.src = 'nube-web.js?v=44';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
