@@ -70,6 +70,57 @@ async function api(url, opts) {
   return r.json();
 }
 
+// ---------- Fecha específica (un día, o desde–hasta) ----------
+const esFecha = (p) => /^\d{4}-\d{2}-\d{2}(_\d{4}-\d{2}-\d{2})?$/.test(p || '');
+const diaCorto = (d) => new Date(d + 'T12:00:00').toLocaleDateString('es-AR', { day: 'numeric', month: 'short' }).replace('.', '');
+const etiquetaFecha = (p) => {
+  const [a, b] = p.split('_');
+  return b ? `${diaCorto(a)} – ${diaCorto(b)}` : diaCorto(a);
+};
+const chipFecha = (cls, actual) =>
+  `<button ${cls ? `class="${cls}"` : ''} data-fecha aria-pressed="${esFecha(actual)}">📅 ${esFecha(actual) ? etiquetaFecha(actual) : 'Fecha'}</button>`;
+// Abre el calendario; devuelve el período elegido ("2026-12-03" o "2026-12-01_2026-12-15"), '' para quitar, o null si cancela
+function elegirFecha(actual) {
+  return new Promise((listo) => {
+    const [a, b] = esFecha(actual) ? actual.split('_') : [new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10), ''];
+    const hoy = new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10);
+    const fondo = document.createElement('div');
+    fondo.className = 'hoja-fondo';
+    fondo.innerHTML = `<div class="hoja" role="dialog" aria-label="Elegir fecha">
+      <h2>Elegir fecha</h2>
+      <label>Día<input type="date" id="f-desde" value="${a}" max="${hoy}"></label>
+      <label>Hasta <small>(opcional, para ver varios días)</small><input type="date" id="f-hasta" value="${b || ''}" max="${hoy}"></label>
+      <div class="hoja-acts">
+        ${esFecha(actual) ? '<button class="btn" id="f-quitar">Quitar fecha</button>' : '<button class="btn" id="f-cancelar">Cancelar</button>'}
+        <button class="btn pri" id="f-ver">Ver</button>
+      </div></div>`;
+    document.body.appendChild(fondo);
+    const cerrar = (v) => {
+      fondo.remove();
+      listo(v);
+    };
+    fondo.addEventListener('click', (e) => e.target === fondo && cerrar(null));
+    fondo.querySelector('#f-cancelar')?.addEventListener('click', () => cerrar(null));
+    fondo.querySelector('#f-quitar')?.addEventListener('click', () => cerrar(''));
+    fondo.querySelector('#f-ver').addEventListener('click', () => {
+      let d = fondo.querySelector('#f-desde').value;
+      let h = fondo.querySelector('#f-hasta').value;
+      if (!d && h) [d, h] = [h, ''];
+      if (!d) return toast('Elegí un día');
+      if (h && h < d) [d, h] = [h, d];
+      cerrar(h && h !== d ? `${d}_${h}` : d);
+    });
+  });
+}
+function engancharFecha(actual, alElegir) {
+  $app.querySelectorAll('[data-fecha]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const v = await elegirFecha(actual());
+      if (v !== null) alElegir(v);
+    })
+  );
+}
+
 function marcarTab(tab) {
   $nav.hidden = false;
   for (const a of $nav.querySelectorAll('a')) {
@@ -357,7 +408,7 @@ async function vistaResumen(silencioso) {
   const conectado = r.whatsapp === 'conectado';
   const seg = ['hoy', 'ayer', 'semana', 'mes', '30d']
     .map((p) => `<button data-p="${p}" aria-pressed="${p === st.periodo}">${PERIODOS[p]}</button>`)
-    .join('');
+    .join('') + chipFecha('', st.periodo);
   const visibles = r.cuentas.filter((c) => c.cant > 0);
   const bars = (visibles.length ? visibles : r.cuentas.slice(0, 5))
     .map(
@@ -376,7 +427,7 @@ async function vistaResumen(silencioso) {
           )
           .join('')}
       </section>`
-    : `<div class="ok-box">✓ Nada para revisar ${st.periodo === 'hoy' ? 'hoy' : st.periodo === 'ayer' ? 'de ayer' : 'en este período'}</div>`;
+    : `<div class="ok-box">✓ Nada para revisar ${st.periodo === 'hoy' ? 'hoy' : st.periodo === 'ayer' ? 'de ayer' : esFecha(st.periodo) ? (st.periodo.includes('_') ? 'en esas fechas' : 'ese día') : 'en este período'}</div>`;
   $app.innerHTML = `
     <header class="hero">
       <div class="hero-top"><small>${esc(fecha[0].toUpperCase() + fecha.slice(1))}</small><div class="seg" role="group" aria-label="Período">${seg}</div></div>
@@ -393,12 +444,16 @@ async function vistaResumen(silencioso) {
     <div class="sec"><h2>Por cuenta</h2><span style="display:flex;gap:14px"><a href="#/cierre">Cierre del día</a><a href="#/cuentas">Ver todas</a></span></div>
     <div class="bars">${bars || '<p class="empty">Todavía no llegaron comprobantes.</p>'}</div></section>
     <section class="col-b">${rev}</section></div>`;
-  $app.querySelectorAll('.seg button').forEach((b) =>
+  $app.querySelectorAll('.seg button[data-p]').forEach((b) =>
     b.addEventListener('click', () => {
       st.periodo = b.dataset.p;
       vistaResumen();
     })
   );
+  engancharFecha(() => st.periodo, (v) => {
+    st.periodo = v || 'hoy';
+    vistaResumen();
+  });
   engancharInstalar();
   document.getElementById('actu')?.addEventListener('click', async (e) => {
     const b = e.target;
@@ -424,7 +479,7 @@ async function vistaCuentas() {
     <div class="top"><h1>Cuentas</h1></div>
     <div class="chips" role="group" aria-label="Período">${['hoy', 'ayer', 'semana', 'mes', '30d']
       .map((p) => `<button class="chip" data-p="${p}" aria-pressed="${p === st.periodo}">${PERIODOS[p]}</button>`)
-      .join('')}</div>
+      .join('')}${chipFecha('chip', st.periodo)}</div>
     <div class="accs">
       <a class="acc" href="#/c/revisar" style="background:var(--warn-bg);border-color:var(--warn-bd)">
         <div class="ini" style="background:#FCE9CC;color:#6E4200">!</div>
@@ -438,12 +493,16 @@ async function vistaCuentas() {
         )
         .join('')}
     </div>`;
-  $app.querySelectorAll('.chip').forEach((b) =>
+  $app.querySelectorAll('.chip[data-p]').forEach((b) =>
     b.addEventListener('click', () => {
       st.periodo = b.dataset.p;
       vistaCuentas();
     })
   );
+  engancharFecha(() => st.periodo, (v) => {
+    st.periodo = v || 'hoy';
+    vistaCuentas();
+  });
   auto(vistaCuentas);
 }
 
@@ -511,7 +570,7 @@ async function vistaLista(cuentaId, silencioso) {
     <div class="top"><a class="icon-btn" href="#/" aria-label="Volver">${ICON.back}</a><h1>${esc(nombre)}</h1></div>
     ${esRev || esDesc ? '' : `<div class="chips" role="group" aria-label="Período">${['hoy', 'ayer', 'semana', 'mes', '30d', 'todo']
       .map((p) => `<button class="chip" data-p="${p}" aria-pressed="${p === st.periodo}">${PERIODOS[p]}</button>`)
-      .join('')}</div>`}
+      .join('')}${chipFecha('chip', st.periodo)}</div>`}
     <p class="resumen-lista">${items.length} ${esDesc ? 'archivo' : 'comprobante'}${items.length === 1 ? '' : 's'}${esRev || esDesc ? '' : ' · ' + plata(total)}</p>
     ${esDesc ? `<p class="resumen-lista">Fotos y archivos que no son comprobantes de pago (productos, tickets, remitos…). Si alguno sí era, abrilo y asignale la cuenta.</p>
       ${items.length ? `<div style="padding:10px 16px 0"><button class="btn peligro" id="borrar-todo">Eliminar todas (${items.length})</button></div>` : ''}` : ''}
@@ -519,12 +578,16 @@ async function vistaLista(cuentaId, silencioso) {
     ${eligiendo ? `<div class="sel-barra fija"><button class="btn" id="sel-todos">Todos</button><button class="btn pri" id="sel-compartir">${ICON.share}Compartir</button><button class="btn" id="sel-cancelar">Cancelar</button></div>` : ''}
     <div class="list">${(eligiendo ? items.filter((i) => i.tiene_archivo).map(filaSel) : items.map(tarjeta)).join('') || `<p class="empty">${esRev ? '✓ No hay nada para revisar.' : esDesc ? 'No hay nada descartado.' : 'No hay comprobantes en este período.'}</p>`}</div>
     ${esRev ? '<p style="text-align:center;padding:0 16px 24px"><a href="#/c/descartados" style="font-size:14px;font-weight:600">Ver fotos descartadas (no eran comprobantes)</a></p>' : ''}`;
-  $app.querySelectorAll('.chip').forEach((b) =>
+  $app.querySelectorAll('.chip[data-p]').forEach((b) =>
     b.addEventListener('click', () => {
       st.periodo = b.dataset.p;
       vistaLista(cuentaId);
     })
   );
+  engancharFecha(() => st.periodo, (v) => {
+    st.periodo = v || 'hoy';
+    vistaLista(cuentaId);
+  });
   document.getElementById('sel-empezar')?.addEventListener('click', () => {
     salirSeleccion();
     sel.cuenta = cuentaId;
@@ -546,11 +609,27 @@ async function vistaTodos() {
     <div class="top"><h1>Buscar</h1></div>
     <form class="search" role="search"><label for="q" class="sr" hidden>Buscar</label>
       <input id="q" type="search" placeholder="Monto, nombre, nº de operación…" autocomplete="off"></form>
+    <div class="chips" role="group" aria-label="Fecha" id="b-fechas"></div>
     <div id="res" class="list"></div>`;
   const $q = document.getElementById('q');
   const $res = document.getElementById('res');
+  st.periodoBuscar ||= 'todo';
+  const chipsBuscar = () => {
+    document.getElementById('b-fechas').innerHTML =
+      `<button class="chip" data-p="todo" aria-pressed="${st.periodoBuscar === 'todo'}">Todas las fechas</button>` + chipFecha('chip', st.periodoBuscar);
+    document.querySelector('#b-fechas [data-p]').addEventListener('click', () => {
+      st.periodoBuscar = 'todo';
+      chipsBuscar();
+      buscar();
+    });
+    engancharFecha(() => st.periodoBuscar, (v) => {
+      st.periodoBuscar = v || 'todo';
+      chipsBuscar();
+      buscar();
+    });
+  };
   const buscar = async () => {
-    const { items } = await api('/api/comprobantes?periodo=todo&q=' + encodeURIComponent($q.value));
+    const { items } = await api(`/api/comprobantes?periodo=${st.periodoBuscar}&q=` + encodeURIComponent($q.value));
     $res.innerHTML = items.slice(0, 100).map(tarjeta).join('') || '<p class="empty">Sin resultados.</p>';
     engancharCompartir(items);
   };
@@ -563,6 +642,7 @@ async function vistaTodos() {
     e.preventDefault();
     buscar();
   });
+  chipsBuscar();
   buscar();
 }
 
@@ -1328,7 +1408,7 @@ function engancharSeleccion(items, cuentaId) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '41';
+const VERSION_APP = '42';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1352,7 +1432,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=41';
+          s.src = 'nube-web.js?v=42';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
