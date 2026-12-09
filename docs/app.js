@@ -1050,7 +1050,8 @@ async function vistaAjustes() {
       ${NUBE ? '' : '<a href="#/ajustes/clave"><span>Cambiar contraseña</span><span aria-hidden="true">›</span></a>'}
       ${NUBE && !yaInstalada() ? '<button class="item" id="inst"><span>Agregar a la pantalla de inicio<small>Para abrirla con un toque, como una app</small></span><span aria-hidden="true">›</span></button>' : ''}
       <button class="item" id="salir"><span>Cerrar sesión</span><span aria-hidden="true">›</span></button>
-    </div>`;
+    </div>
+    <p style="text-align:center;color:var(--tx2);font-size:12px;padding:8px 0 24px">Versión ${VERSION_APP}</p>`;
   document.getElementById('inst')?.addEventListener('click', () => {
     try {
       localStorage.removeItem('instalar-cerrado');
@@ -1353,6 +1354,8 @@ function engancharSeleccion(items, cuentaId) {
   const $btn = document.getElementById('sel-compartir');
   let listo = null; // archivos ya preparados, esperando un toque para compartir
   let tanda = null; // si son más de 10, se mandan de a 10: los que faltan
+  let ultimos = null; // los últimos archivos que se intentaron mandar
+  let reintento = false;
   const actualizar = () => {
     const n = sel.hashes.size;
     listo = null;
@@ -1395,6 +1398,7 @@ function engancharSeleccion(items, cuentaId) {
         const a = listo;
         listo = null;
         await compartirArchivos(a);
+        reintento = false;
         if (tanda?.length) textoTanda();
         else actualizar();
         return;
@@ -1407,6 +1411,7 @@ function engancharSeleccion(items, cuentaId) {
       $btn.textContent = 'Preparando…';
       const t0 = Date.now();
       const archivos = await Promise.all(estos.map(prepararArchivo));
+      ultimos = archivos;
       $btn.disabled = false;
       if (Date.now() - t0 < 1500) {
         await compartirArchivos(archivos); // ya estaban listos: se comparte enseguida
@@ -1421,8 +1426,18 @@ function engancharSeleccion(items, cuentaId) {
       }
     } catch (e) {
       $btn.disabled = false;
+      if (e.name === 'AbortError') return actualizar();
+      if (e.name === 'NotAllowedError' && ultimos && !reintento) {
+        // a veces el celu pide un toque nuevo: se deja todo listo para volver a tocar
+        reintento = true;
+        listo = ultimos;
+        $btn.innerHTML = `${ICON.share}Tocá de nuevo para compartir (${ultimos.length})`;
+        return;
+      }
+      reintento = false;
       tanda = null;
-      if (e.name !== 'AbortError') toast('No se pudo compartir: ' + e.message);
+      const det = (ultimos || []).map((f) => `${f.name.split('.').pop()} ${Math.round(f.size / 1024)}KB ${f.type}`).join(', ');
+      toast(`No se pudo compartir: ${e.message} (v${VERSION_APP}${det ? ' · ' + det : ''})`);
       actualizar();
     }
   });
@@ -1431,7 +1446,7 @@ function engancharSeleccion(items, cuentaId) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '44';
+const VERSION_APP = '45';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1455,7 +1470,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=44';
+          s.src = 'nube-web.js?v=45';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
