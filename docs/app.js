@@ -62,9 +62,48 @@ function toast(msg) {
   toast.t = setTimeout(() => ($toast.hidden = true), 2600);
 }
 
+// ---------- Sin internet: se muestra lo último guardado, con un aviso arriba ----------
+let sinRedDesde = 0;
+function avisoSinRed(ts) {
+  let el = document.getElementById('sin-red');
+  if (!ts) {
+    sinRedDesde = 0;
+    el?.remove();
+    document.body.classList.remove('con-sin-red');
+    return;
+  }
+  sinRedDesde = sinRedDesde ? Math.min(sinRedDesde, ts) : ts;
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'sin-red';
+    el.setAttribute('role', 'status');
+    document.body.appendChild(el);
+    document.body.classList.add('con-sin-red');
+  }
+  const d = new Date(sinRedDesde);
+  const hoy = new Date().toDateString() === d.toDateString();
+  const cuando = (hoy ? '' : d.toLocaleDateString('es-AR', { day: 'numeric', month: 'short' }) + ' ') + d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
+  el.textContent = `Sin internet · mostrando lo guardado (${cuando}). Se actualiza sola cuando vuelva la señal.`;
+}
+window.addEventListener('online', () => {
+  avisoSinRed(0);
+  router();
+});
+
 async function api(url, opts) {
   if (NUBE) return window.nubeApi(url, opts);
-  const r = await fetch(url.replace(/^\/api\//, 'api/'), { credentials: 'same-origin', ...opts });
+  let r;
+  try {
+    r = await fetch(url.replace(/^\/api\//, 'api/'), { credentials: 'same-origin', ...opts });
+  } catch (e) {
+    if (!navigator.onLine || e instanceof TypeError) throw new Error(opts?.method && opts.method !== 'GET' ? 'Sin internet: probá de nuevo cuando vuelva la señal' : 'Sin internet, y esta pantalla todavía no estaba guardada');
+    throw e;
+  }
+  if (!opts?.method || opts.method === 'GET') {
+    const sr = Number(r.headers.get('x-sin-red'));
+    if (sr) avisoSinRed(sr);
+    else if (sinRedDesde) avisoSinRed(0);
+  }
   if (r.status === 401) throw Object.assign(new Error('login'), { login: true });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Error ' + r.status);
   return r.json();
@@ -1064,6 +1103,12 @@ async function vistaAjustes() {
   document.getElementById('salir').addEventListener('click', async () => {
     if (NUBE) await api('/api/logout');
     else await fetch('api/logout', { method: 'POST' });
+    // borrar lo guardado para ver sin internet (es de esta cuenta)
+    try {
+      await Promise.all(['nayes-datos', 'nayes-archivos'].map((c) => caches.delete(c)));
+    } catch {
+      /* sin caché */
+    }
     vistaLogin();
   });
 }
@@ -1490,7 +1535,7 @@ function engancharSeleccion(items, cuentaId) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '46';
+const VERSION_APP = '47';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1514,7 +1559,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=46';
+          s.src = 'nube-web.js?v=47';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);

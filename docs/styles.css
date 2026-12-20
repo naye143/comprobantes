@@ -239,3 +239,8 @@ a.chip { text-decoration: none; display: inline-flex; align-items: center; }
 .hoja-acts { display: flex; gap: 10px; }
 .hoja-acts .btn { flex: 1; justify-content: center; height: 48px; }
 @media (min-width: 960px) { .hoja-fondo { align-items: center; } .hoja { border-radius: 22px; } }
+
+/* Aviso sin internet */
+#sin-red { position: fixed; top: 0; left: 0; right: 0; z-index: 40; background: #3B3B3B; color: #fff; font-size: 13px; line-height: 1.35; text-align: center; padding: calc(6px + env(safe-area-inset-top)) 14px 6px; }
+body.con-sin-red { padding-top: calc(46px + env(safe-area-inset-top)); }
+body.con-sin-red .sel-barra.fija { top: calc(46px + env(safe-area-inset-top)); }
