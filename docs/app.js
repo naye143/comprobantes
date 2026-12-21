@@ -610,7 +610,7 @@ async function vistaLista(cuentaId, silencioso) {
     ${esRev || esDesc ? '' : `<div class="chips" role="group" aria-label="Período">${['hoy', 'ayer', 'semana', 'mes', '30d', 'todo']
       .map((p) => `<button class="chip" data-p="${p}" aria-pressed="${p === st.periodo}">${PERIODOS[p]}</button>`)
       .join('')}${chipFecha('chip', st.periodo)}</div>`}
-    <p class="resumen-lista">${items.length} ${esDesc ? 'archivo' : 'comprobante'}${items.length === 1 ? '' : 's'}${esRev || esDesc ? '' : ' · ' + plata(total)}</p>
+    <p class="resumen-lista" id="resumen-lista">${items.length} ${esDesc ? 'archivo' : 'comprobante'}${items.length === 1 ? '' : 's'}${esRev || esDesc ? '' : ' · ' + plata(total)}</p>
     ${esDesc ? `<p class="resumen-lista">Fotos y archivos que no son comprobantes de pago (productos, tickets, remitos…). Si alguno sí era, abrilo y asignale la cuenta.</p>
       ${items.length ? `<div style="padding:10px 16px 0"><button class="btn peligro" id="borrar-todo">Eliminar todas (${items.length})</button></div>` : ''}` : ''}
     ${puedeElegir && !eligiendo ? `<div class="sel-barra"><button class="btn" id="sel-empezar">${ICON.share}Elegir varios para compartir</button></div>` : ''}
@@ -1447,6 +1447,11 @@ function engancharSeleccion(items, cuentaId) {
   let reintento = false;
   const actualizar = () => {
     const n = sel.hashes.size;
+    // arriba: cuántos van elegidos y cuánto suman
+    const elegidos = conArchivo.filter((i) => sel.hashes.has(i.hash));
+    const suma = elegidos.reduce((t, i) => t + (i.monto || 0), 0);
+    const $res = document.getElementById('resumen-lista');
+    if ($res) $res.innerHTML = n ? `<b>${n} de ${conArchivo.length}</b> elegido${n === 1 ? '' : 's'} · <b>${plata(suma)}</b>` : `Ninguno elegido · ${conArchivo.length} en total`;
     listo = null;
     tanda = null;
     $btn.disabled = !n;
@@ -1535,7 +1540,7 @@ function engancharSeleccion(items, cuentaId) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '47';
+const VERSION_APP = '48';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1559,7 +1564,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=47';
+          s.src = 'nube-web.js?v=48';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);

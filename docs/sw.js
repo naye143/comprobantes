@@ -1,7 +1,7 @@
 // Service worker: guarda la "cáscara" de la app para que abra rápido, y lo último que se vio
 // (resumen, cuentas, comprobantes y sus fotos) para poder mirarlo sin internet.
 // Con internet siempre se piden los datos frescos; lo guardado se usa solo si no hay red.
-const CACHE = 'nayes-app-v45';
+const CACHE = 'nayes-app-v46';
 const DATOS = 'nayes-datos'; // respuestas de la app (listas, resumen…)
 const ARCHIVOS = 'nayes-archivos'; // fotos/PDF de los comprobantes
 const MAX_ARCHIVOS = 400;
