@@ -1421,7 +1421,9 @@ async function compartir(i) {
 }
 
 // ---------- Elegir varios comprobantes de una cuenta y compartirlos juntos ----------
-const MAX_COMPARTIR = 10; // el celu (Android/Chrome) deja compartir hasta 10 archivos por vez
+// Android (Chrome) deja compartir hasta 10 archivos por vez; el iPhone, todos juntos
+const ES_IPHONE = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const MAX_COMPARTIR = ES_IPHONE ? Infinity : 10;
 const sel = { cuenta: null, hashes: new Set(), archivos: new Map() };
 function prepararArchivo(i) {
   if (!sel.archivos.has(i.hash)) sel.archivos.set(i.hash, archivoDe(i).catch((e) => (sel.archivos.delete(i.hash), Promise.reject(e))));
@@ -1540,7 +1542,7 @@ function engancharSeleccion(items, cuentaId) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '48';
+const VERSION_APP = '49';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1564,7 +1566,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=48';
+          s.src = 'nube-web.js?v=49';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
