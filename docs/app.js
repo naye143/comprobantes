@@ -524,6 +524,12 @@ async function vistaCuentas() {
         <div class="ini" style="background:#FCE9CC;color:#6E4200">!</div>
         <div class="acc-b"><b>Desconocido / Revisar</b><small>No coinciden con ninguna cuenta</small></div>
         <div class="acc-r">${r.revisar}</div></a>
+      ${r.mano == null ? '' : `<a class="acc" href="#/c/_mano"><div class="ini">✋</div>
+        <div class="acc-b"><b>Asignados a mano</b><small>Los que les elegiste la cuenta vos</small></div>
+        <div class="acc-r">${r.mano}</div></a>
+      <a class="acc" href="#/c/_enviados"><div class="ini">📤</div>
+        <div class="acc-b"><b>Enviados</b><small>Los que ya compartiste desde la app</small></div>
+        <div class="acc-r">${r.enviados}</div></a>`}
       ${r.cuentas
         .map(
           (c) => `<a class="acc" href="#/c/${encodeURIComponent(c.id)}"><div class="ini">${esc(iniciales(c.nombre))}</div>
@@ -558,6 +564,7 @@ function tarjeta(i) {
       <div class="card-t"><span class="tag ${i.revisar ? 'rev' : ''}">${esc(i.revisar ? 'REVISAR' : i.cuenta)}</span><span>${fechaCorta(i.ts)}</span></div>
       <span class="monto num">${plata(i.monto, i.moneda)}</span>
       <span class="who">${esc(i.pagador || i.remitente || 'Pagador sin identificar')}</span>
+      ${i.enviado || i.asignado_mano ? `<span class="marcas">${i.enviado ? `<span class="marca env">📤 Enviado ${fechaCorta(i.enviado)}</span>` : ''}${i.asignado_mano ? '<span class="marca mano">✋ Asignado a mano</span>' : ''}</span>` : ''}
       ${i.revisar ? `<span class="motivo">${esc(i.motivo || '')}</span>` : ''}
       ${i.duplicado ? `<span class="motivo">⚠️ Repetido: ese número de operación ya había llegado el ${esc(String(i.duplicado).replace('T', ' '))}</span>` : ''}
       ${i.aviso && /Comprobante del|posterior/.test(i.aviso) ? `<span class="motivo">⚠️ ${esc(i.aviso.split(' · ')[0])}</span>` : ''}
@@ -596,7 +603,7 @@ async function vistaLista(cuentaId, silencioso) {
   const esDesc = cuentaId === 'descartados';
   marcarTab(esRev || esDesc ? 'revisar' : 'cuentas');
   if (!st.cuentas.length) st.cuentas = (await api('/api/cuentas')).cuentas;
-  const nombre = esRev ? 'Para revisar' : esDesc ? 'Descartadas' : st.cuentas.find((c) => c.id === cuentaId)?.nombre || 'Cuenta';
+  const nombre = esRev ? 'Para revisar' : esDesc ? 'Descartadas' : cuentaId === '_mano' ? 'Asignados a mano' : cuentaId === '_enviados' ? 'Enviados' : st.cuentas.find((c) => c.id === cuentaId)?.nombre || 'Cuenta';
   const periodo = esRev || esDesc ? 'todo' : st.periodo;
   if (!silencioso) $app.innerHTML = `<div class="top"><a class="icon-btn" href="#/" aria-label="Volver">${ICON.back}</a><h1>${esc(nombre)}</h1></div><div class="skel"></div><div class="skel"></div>`;
   const { items } = await api(`/api/comprobantes?cuenta=${encodeURIComponent(cuentaId)}&periodo=${periodo}`);
@@ -1396,9 +1403,15 @@ async function archivoDe(i) {
   const nombre = `comprobante_${String(Math.round(i.monto ?? 0) || 'sin-monto')}_${i.hash.slice(0, 6).replace(/[^a-z0-9]/gi, '')}.${TIPOS_OK[tipo]}`;
   return new File([blob], nombre, { type: tipo });
 }
-async function compartirArchivos(archivos) {
+// Anota en el programa cuáles se compartieron (carpeta "Enviados"); si falla, no molesta
+function marcarEnviados(hashes) {
+  if (!hashes?.length || NUBE) return;
+  postJson('/api/enviados', { hashes }).catch(() => {});
+}
+async function compartirArchivos(archivos, hashes) {
   if (navigator.canShare && navigator.canShare({ files: archivos })) {
     await navigator.share({ files: archivos });
+    marcarEnviados(hashes);
     return;
   }
   // Sin "compartir" (ej: compu, o http sin candado): se descargan
@@ -1414,7 +1427,7 @@ async function compartirArchivos(archivos) {
 }
 async function compartir(i) {
   try {
-    await compartirArchivos([await archivoDe(i)]);
+    await compartirArchivos([await archivoDe(i)], [i.hash]);
   } catch (e) {
     if (e.name !== 'AbortError') toast('No se pudo compartir: ' + e.message);
   }
@@ -1437,7 +1450,7 @@ function salirSeleccion() {
 function filaSel(i) {
   const on = sel.hashes.has(i.hash);
   return `<label class="sel-fila ${on ? 'on' : ''}"><input type="checkbox" data-sel="${i.hash}" ${on ? 'checked' : ''}>
-    <span class="sel-b"><span class="monto num">${plata(i.monto, i.moneda)}</span><span class="who">${esc(i.pagador || i.remitente || 'Pagador sin identificar')}</span></span>
+    <span class="sel-b"><span class="monto num">${plata(i.monto, i.moneda)}</span><span class="who">${esc(i.pagador || i.remitente || 'Pagador sin identificar')}</span>${i.enviado ? `<span class="marca env">📤 Enviado ${fechaCorta(i.enviado)}</span>` : ''}</span>
     <span class="sel-f">${fechaCorta(i.ts)}</span></label>`;
 }
 function engancharSeleccion(items, cuentaId) {
@@ -1446,6 +1459,7 @@ function engancharSeleccion(items, cuentaId) {
   let listo = null; // archivos ya preparados, esperando un toque para compartir
   let tanda = null; // si son más de 10, se mandan de a 10: los que faltan
   let ultimos = null; // los últimos archivos que se intentaron mandar
+  let listoHashes = null; // de qué comprobantes son esos archivos
   let reintento = false;
   const actualizar = () => {
     const n = sel.hashes.size;
@@ -1492,8 +1506,9 @@ function engancharSeleccion(items, cuentaId) {
     try {
       if (listo) {
         const a = listo;
+        const ah = listoHashes;
         listo = null;
-        await compartirArchivos(a);
+        await compartirArchivos(a, ah);
         reintento = false;
         if (tanda?.length) textoTanda();
         else actualizar();
@@ -1508,9 +1523,10 @@ function engancharSeleccion(items, cuentaId) {
       const t0 = Date.now();
       const archivos = await Promise.all(estos.map(prepararArchivo));
       ultimos = archivos;
+      listoHashes = estos.map((i) => i.hash);
       $btn.disabled = false;
       if (Date.now() - t0 < 1500) {
-        await compartirArchivos(archivos); // ya estaban listos: se comparte enseguida
+        await compartirArchivos(archivos, listoHashes); // ya estaban listos: se comparte enseguida
         if (tanda.length) {
           textoTanda();
           toast(`Mandados ${archivos.length}. Tocá de nuevo para mandar los otros ${tanda.length}.`);
@@ -1542,7 +1558,7 @@ function engancharSeleccion(items, cuentaId) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '49';
+const VERSION_APP = '50';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1566,7 +1582,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=49';
+          s.src = 'nube-web.js?v=50';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
