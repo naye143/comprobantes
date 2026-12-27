@@ -1,7 +1,7 @@
 // Service worker: guarda la "cáscara" de la app para que abra rápido, y lo último que se vio
 // (resumen, cuentas, comprobantes y sus fotos) para poder mirarlo sin internet.
 // Con internet siempre se piden los datos frescos; lo guardado se usa solo si no hay red.
-const CACHE = 'nayes-app-v48';
+const CACHE = 'nayes-app-v49';
 const DATOS = 'nayes-datos'; // respuestas de la app (listas, resumen…)
 const ARCHIVOS = 'nayes-archivos'; // fotos/PDF de los comprobantes
 const MAX_ARCHIVOS = 400;
@@ -17,7 +17,7 @@ self.addEventListener('activate', (e) =>
 );
 
 // Rutas de datos que vale la pena guardar (no el QR, ni el login, ni acciones)
-const GUARDABLE = /\/api\/(yo|resumen|cuentas|comprobantes?|archivo|facturas|whatsapp)(\/|$)/;
+const GUARDABLE = /\/api\/(yo|resumen|cuentas|comprobantes?|archivo|facturas|whatsapp|deudas?)(\/|$)/;
 
 async function guardar(nombre, req, r) {
   const cuerpo = await r.clone().blob();
@@ -67,5 +67,38 @@ self.addEventListener('fetch', (e) => {
         return r;
       })
       .catch(() => caches.match(e.request, { ignoreSearch: false }).then((g) => g || caches.match(e.request, { ignoreSearch: true })))
+  );
+});
+
+// Avisos al celu: mostrar la notificación y, al tocarla, abrir la app en esa pantalla
+self.addEventListener('push', (e) => {
+  let d = {};
+  try {
+    d = e.data ? e.data.json() : {};
+  } catch {
+    d = { title: 'Comprobantes', body: e.data?.text() || '' };
+  }
+  e.waitUntil(
+    self.registration.showNotification(d.title || 'Comprobantes', {
+      body: d.body || '',
+      tag: d.tag,
+      icon: 'icon-192.png',
+      badge: 'icon-192.png',
+      data: { url: d.url || '#/' },
+    })
+  );
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const ir = e.notification.data?.url || '#/';
+  e.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
+      const c = cs.find((x) => x.url.startsWith(self.registration.scope));
+      if (c) {
+        c.postMessage({ ir });
+        return c.focus();
+      }
+      return self.clients.openWindow(new URL(ir, self.registration.scope).href);
+    })
   );
 });

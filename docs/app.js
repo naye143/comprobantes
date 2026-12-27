@@ -513,7 +513,8 @@ async function vistaResumen(silencioso) {
 
 async function vistaCuentas() {
   marcarTab('cuentas');
-  const r = await api('/api/resumen?periodo=' + st.periodo);
+  const [r, ds] = await Promise.all([api('/api/resumen?periodo=' + st.periodo), NUBE ? null : api('/api/deudas').catch(() => null)]);
+  const deudas = ds?.deudas || {};
   $app.innerHTML = `
     <div class="top"><h1>Cuentas</h1></div>
     <div class="chips" role="group" aria-label="Período">${['hoy', 'ayer', 'semana', 'mes', '30d']
@@ -533,7 +534,7 @@ async function vistaCuentas() {
       ${r.cuentas
         .map(
           (c) => `<a class="acc" href="#/c/${encodeURIComponent(c.id)}"><div class="ini">${esc(iniciales(c.nombre))}</div>
-          <div class="acc-b"><b>${esc(c.nombre)}</b><small>${c.cant} comprobante${c.cant === 1 ? '' : 's'}</small></div>
+          <div class="acc-b"><b>${esc(c.nombre)}</b><small>${c.cant} comprobante${c.cant === 1 ? '' : 's'}${deudas[c.id] ? ` · <span class="${deudas[c.id].saldo > 0 ? 'txt-debe' : 'txt-ok'}">${textoSaldo(deudas[c.id].saldo)}</span>` : ''}</small></div>
           <div class="acc-r">${plata(c.total)}</div></a>`
         )
         .join('')}
@@ -606,8 +607,17 @@ async function vistaLista(cuentaId, silencioso) {
   const nombre = esRev ? 'Para revisar' : esDesc ? 'Descartadas' : cuentaId === '_mano' ? 'Asignados a mano' : cuentaId === '_enviados' ? 'Enviados' : st.cuentas.find((c) => c.id === cuentaId)?.nombre || 'Cuenta';
   const periodo = esRev || esDesc ? 'todo' : st.periodo;
   if (!silencioso) $app.innerHTML = `<div class="top"><a class="icon-btn" href="#/" aria-label="Volver">${ICON.back}</a><h1>${esc(nombre)}</h1></div><div class="skel"></div><div class="skel"></div>`;
-  const { items } = await api(`/api/comprobantes?cuenta=${encodeURIComponent(cuentaId)}&periodo=${periodo}`);
+  const esReal = !esRev && !esDesc && !cuentaId.startsWith('_') && !NUBE;
+  const [{ items }, deuda] = await Promise.all([
+    api(`/api/comprobantes?cuenta=${encodeURIComponent(cuentaId)}&periodo=${periodo}`),
+    esReal ? api('/api/deuda?cuenta=' + encodeURIComponent(cuentaId)).catch(() => null) : null,
+  ]);
   const total = items.reduce((s, i) => s + (i.monto || 0), 0);
+  const cajaDeuda = !deuda
+    ? ''
+    : deuda.configurada
+      ? `<a class="deuda-caja ${deuda.saldo > 0 ? 'debe' : 'ok'}" href="#/d/${encodeURIComponent(cuentaId)}"><span>📒 <b class="num">${textoSaldo(deuda.saldo)}</b></span><span>Ver cuenta ›</span></a>`
+      : `<a class="deuda-caja nueva" href="#/d/${encodeURIComponent(cuentaId)}"><span>📒 Llevar la cuenta de cuánto le debés</span><span>›</span></a>`;
   if (sel.cuenta && sel.cuenta !== cuentaId) salirSeleccion();
   const puedeElegir = !esRev && !esDesc && items.some((i) => i.tiene_archivo);
   const eligiendo = puedeElegir && sel.cuenta === cuentaId;
@@ -617,6 +627,7 @@ async function vistaLista(cuentaId, silencioso) {
     ${esRev || esDesc ? '' : `<div class="chips" role="group" aria-label="Período">${['hoy', 'ayer', 'semana', 'mes', '30d', 'todo']
       .map((p) => `<button class="chip" data-p="${p}" aria-pressed="${p === st.periodo}">${PERIODOS[p]}</button>`)
       .join('')}${chipFecha('chip', st.periodo)}</div>`}
+    ${sel.cuenta === cuentaId ? '' : cajaDeuda}
     <p class="resumen-lista" id="resumen-lista">${items.length} ${esDesc ? 'archivo' : 'comprobante'}${items.length === 1 ? '' : 's'}${esRev || esDesc ? '' : ' · ' + plata(total)}</p>
     ${esDesc ? `<p class="resumen-lista">Fotos y archivos que no son comprobantes de pago (productos, tickets, remitos…). Si alguno sí era, abrilo y asignale la cuenta.</p>
       ${items.length ? `<div style="padding:10px 16px 0"><button class="btn peligro" id="borrar-todo">Eliminar todas (${items.length})</button></div>` : ''}` : ''}
@@ -1088,6 +1099,7 @@ async function vistaAjustes() {
       <a href="#/ajustes/whatsapp"><span>WhatsApp Business<small>De acá salen los comprobantes</small></span><span class="estado ${ok ? 'ok' : ''}">${ok ? 'Conectado' : esc(yo.whatsapp)}</span></a>
       <a href="#/ajustes/cuentas"><span>Mis cuentas<small>Alias, CBU/CVU y CUIT donde te pagan</small></span><span class="estado ok">${yo.cuentas}</span></a>
       <a href="#/ajustes/grupos"><span>Grupos<small>Elegí si querés que se lean comprobantes de algún grupo</small></span><span aria-hidden="true">›</span></a>
+      ${NUBE ? '' : '<a href="#/ajustes/avisos"><span>Avisos en el celu<small>Que te llegue una notificación cuando entra un comprobante</small></span><span aria-hidden="true">›</span></a>'}
       ${NUBE ? `<div class="aviso-nube"><b>${yo.compu ? '🟢 Compu prendida' : '⚪ Compu apagada'}</b><small>${yo.compu ? 'Los comprobantes nuevos entran solos.' : 'Lo que ya llegó lo ves igual. Los nuevos entran cuando la prendas.'}</small></div>` : '<a href="#/ajustes/celu"><span>App en el celu<small>Ver los comprobantes desde cualquier lado</small></span><span aria-hidden="true">›</span></a>'}
       ${yo.admin ? '<a href="#/ajustes/usuarios"><span>Usuarios<small>Crear o borrar usuarios</small></span><span aria-hidden="true">›</span></a>' : ''}
       ${yo.admin && !NUBE ? '<a href="#/ajustes/claves"><span>Claves del servidor<small>Clave de Claude</small></span><span aria-hidden="true">›</span></a>' : ''}
@@ -1338,6 +1350,190 @@ async function vistaCelu() {
   });
 }
 
+// ---------- Cuenta corriente con un proveedor (cuánto le debés) ----------
+const hoyDia = () => new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10);
+const diaLargo = (d) => new Date(d + 'T12:00:00').toLocaleDateString('es-AR', { day: 'numeric', month: 'short', year: 'numeric' }).replace('.', '');
+const textoSaldo = (n) => (n > 0 ? `Le debés ${plata(n)}` : n < 0 ? `A tu favor ${plata(-n)}` : 'Al día');
+function hoja(titulo, cuerpo, { ok = 'Guardar', alOk }) {
+  const fondo = document.createElement('div');
+  fondo.className = 'hoja-fondo';
+  fondo.innerHTML = `<form class="hoja" role="dialog" aria-label="${esc(titulo)}"><h2>${esc(titulo)}</h2>${cuerpo}
+    <div class="hoja-acts"><button class="btn" type="button" data-cerrar>Cancelar</button><button class="btn pri" type="submit">${esc(ok)}</button></div></form>`;
+  document.body.appendChild(fondo);
+  const cerrar = () => fondo.remove();
+  fondo.addEventListener('click', (e) => e.target === fondo && cerrar());
+  fondo.querySelector('[data-cerrar]').addEventListener('click', cerrar);
+  fondo.querySelector('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const b = fondo.querySelector('[type=submit]');
+    b.disabled = true;
+    try {
+      await alOk(fondo);
+      cerrar();
+    } catch (err) {
+      b.disabled = false;
+      toast(err.message);
+    }
+  });
+  fondo.querySelector('input')?.focus();
+  return fondo;
+}
+function hojaConfigDeuda(cuentaId, actual, alListo) {
+  hoja(
+    actual ? 'Cambiar el punto de partida' : 'Empezar la cuenta con el proveedor',
+    `<label>¿Desde qué día empezás a contar?<input type="date" name="desde" value="${actual?.desde || hoyDia()}" max="${hoyDia()}" required></label>
+     <label>¿Cuánto le debías ese día? <small>(0 si estabas al día)</small><input name="saldo" inputmode="decimal" placeholder="0" value="${actual ? actual.saldoInicial : ''}"></label>
+     <p style="margin:0;font-size:13px;color:var(--tx2)">Las transferencias a esta cuenta desde ese día se restan solas.</p>`,
+    {
+      ok: actual ? 'Guardar' : 'Empezar',
+      alOk: async (f) => {
+        await postJson('/api/deuda/configurar', { cuenta: cuentaId, desde: f.querySelector('[name=desde]').value, saldoInicial: f.querySelector('[name=saldo]').value || 0 });
+        alListo();
+      },
+    }
+  );
+}
+async function vistaDeuda(cuentaId) {
+  marcarTab('cuentas');
+  clearInterval(st.timer);
+  if (!st.cuentas.length) st.cuentas = (await api('/api/cuentas')).cuentas;
+  const nombre = st.cuentas.find((c) => c.id === cuentaId)?.nombre || 'Cuenta';
+  const volver = `#/c/${encodeURIComponent(cuentaId)}`;
+  const e = await api('/api/deuda?cuenta=' + encodeURIComponent(cuentaId));
+  const top = `<div class="top"><a class="icon-btn" href="${volver}" aria-label="Volver">${ICON.back}</a><h1>${esc(nombre)}</h1></div>`;
+  if (!e.configurada) {
+    $app.innerHTML = `${top}<div class="deuda-vacia">
+      <p style="font-size:40px;margin:0">📒</p>
+      <h2>Cuánto le debés a ${esc(nombre)}</h2>
+      <p>Cargás lo que le comprás y la app resta sola lo que le transferiste. Así sabés siempre cuánto falta pagar.</p>
+      <button class="btn pri big" id="dz-empezar">Empezar</button></div>`;
+    document.getElementById('dz-empezar').addEventListener('click', () => hojaConfigDeuda(cuentaId, null, () => vistaDeuda(cuentaId)));
+    return;
+  }
+  const filas = e.movimientos
+    .map((m) =>
+      m.tipo === 'compra'
+        ? `<div class="mov compra"><div class="mov-b"><b>🛍️ Compra</b><small>${esc(diaLargo(m.dia))}${m.nota ? ' · ' + esc(m.nota) : ''}</small></div>
+            <div class="mov-r"><span class="num">+ ${plata(m.monto)}</span><small>Saldo ${plata(m.saldo)}</small></div>
+            <button class="icon-btn peligro" data-borrar-compra="${esc(m.id)}" aria-label="Borrar compra">${ICON.trash}</button></div>`
+        : `<a class="mov pago" href="#/v/${esc(m.hash)}"><div class="mov-b"><b>💸 Transferencia</b><small>${esc(diaLargo(m.dia))}${m.nota ? ' · ' + esc(m.nota) : ''}</small></div>
+            <div class="mov-r"><span class="num">− ${plata(m.monto)}</span><small>Saldo ${plata(m.saldo)}</small></div></a>`
+    )
+    .join('');
+  $app.innerHTML = `${top}
+    <div class="deuda-hero ${e.saldo > 0 ? 'debe' : 'ok'}"><small>Hoy</small><b class="num">${textoSaldo(e.saldo)}</b>
+      <span>Desde el ${esc(diaLargo(e.desde))}: debías ${plata(e.saldoInicial)} + compraste ${plata(e.totalCompras)} − transferiste ${plata(e.totalPagos)}</span></div>
+    <div class="sel-barra"><button class="btn pri" id="dz-compra">+ Cargar compra</button><button class="btn" id="dz-config">Cambiar inicio</button></div>
+    <div class="movs">${filas || '<p class="empty">Todavía no hay compras ni transferencias desde esa fecha.</p>'}</div>
+    <p style="text-align:center;padding:16px 0 28px"><button class="btn" id="dz-quitar" style="color:var(--tx2)">Dejar de llevar esta cuenta</button></p>`;
+  document.getElementById('dz-compra').addEventListener('click', () =>
+    hoja(
+      'Cargar compra',
+      `<label>Fecha<input type="date" name="fecha" value="${hoyDia()}" min="${e.desde}" max="${hoyDia()}" required></label>
+       <label>Monto<input name="monto" inputmode="decimal" placeholder="Ej: 350000" required></label>
+       <label>Nota <small>(opcional)</small><input name="nota" maxlength="120" placeholder="Ej: 28 shorts azul"></label>`,
+      {
+        alOk: async (f) => {
+          await postJson('/api/deuda/compra', { cuenta: cuentaId, fecha: f.querySelector('[name=fecha]').value, importe: f.querySelector('[name=monto]').value, nota: f.querySelector('[name=nota]').value });
+          toast('Compra cargada');
+          vistaDeuda(cuentaId);
+        },
+      }
+    )
+  );
+  document.getElementById('dz-config').addEventListener('click', () => hojaConfigDeuda(cuentaId, e, () => vistaDeuda(cuentaId)));
+  document.getElementById('dz-quitar').addEventListener('click', async () => {
+    if (!confirm(`¿Dejar de llevar la cuenta con ${nombre}? Se borran las compras cargadas (los comprobantes no se tocan).`)) return;
+    await postJson('/api/deuda/quitar', { cuenta: cuentaId });
+    location.hash = volver;
+  });
+  $app.querySelectorAll('[data-borrar-compra]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      if (!confirm('¿Borrar esta compra?')) return;
+      await postJson('/api/deuda/borrar', { cuenta: cuentaId, id: b.dataset.borrarCompra });
+      vistaDeuda(cuentaId);
+    })
+  );
+}
+
+// ---------- Avisos en el celu (notificaciones) ----------
+const pushSoportado = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const b64aBytes = (b64) => {
+  const s = atob((b64 + '='.repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(s, (c) => c.charCodeAt(0));
+};
+async function vistaAvisos() {
+  marcarTab('ajustes');
+  clearInterval(st.timer);
+  const top = `<div class="top"><a class="icon-btn" href="#/ajustes" aria-label="Volver">${ICON.back}</a><h1>Avisos en el celu</h1></div>`;
+  if (!pushSoportado()) {
+    const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent);
+    $app.innerHTML = `${top}<div class="deuda-vacia"><p style="font-size:40px;margin:0">🔔</p>
+      <p>${iphone ? 'En iPhone, los avisos funcionan solo si la app está <b>en la pantalla de inicio</b>: abrila en Safari, tocá Compartir → <b>Agregar a inicio</b>, y después abrila desde ese ícono y volvé acá.' : 'Este navegador no permite avisos. Probá abrir la app con Chrome.'}</p></div>`;
+    return;
+  }
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  let prefs = sub ? (await postJson('/api/avisos/estado', { endpoint: sub.endpoint })).prefs : null;
+  if (sub && !prefs) {
+    // el celu tenía permiso pero el servidor no lo conoce: se vuelve a anotar
+    prefs = (await postJson('/api/avisos/suscribir', { sub: sub.toJSON(), prefs: { todos: true, revisar: true } })).prefs;
+  }
+  const activo = Boolean(sub && prefs && Notification.permission === 'granted');
+  $app.innerHTML = `${top}
+    <div class="form">
+      <p style="margin:0 0 6px;color:var(--tx2)">Te llega un aviso al celu cuando entra un comprobante, aunque tengas la app cerrada.</p>
+      ${Notification.permission === 'denied' ? '<p class="motivo">Los avisos están bloqueados para esta app. Activalos en los ajustes del celu (Notificaciones) y volvé acá.</p>' : ''}
+      ${
+        activo
+          ? `<label class="opc"><input type="radio" name="que" value="todos" ${prefs.todos ? 'checked' : ''}><span><b>Todos los comprobantes</b><small>Cada vez que entra uno (si entran varios juntos, llega un solo aviso)</small></span></label>
+             <label class="opc"><input type="radio" name="que" value="revisar" ${!prefs.todos ? 'checked' : ''}><span><b>Solo los que hay que revisar</b><small>Los que no coinciden con ninguna cuenta</small></span></label>
+             <button class="btn big" id="av-prueba">Mandarme un aviso de prueba</button>
+             <button class="btn peligro big" id="av-off">Desactivar avisos en este celu</button>`
+          : `<button class="btn pri big" id="av-on" ${Notification.permission === 'denied' ? 'disabled' : ''}>🔔 Activar avisos</button>`
+      }
+    </div>`;
+  document.getElementById('av-on')?.addEventListener('click', async (ev) => {
+    ev.target.disabled = true;
+    try {
+      if ((await Notification.requestPermission()) !== 'granted') throw new Error('No se dio permiso para los avisos');
+      const { clave } = await api('/api/avisos/clave');
+      if (!clave) throw new Error('El servidor no tiene los avisos listos todavía');
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64aBytes(clave) });
+      await postJson('/api/avisos/suscribir', { sub: sub.toJSON(), prefs: { todos: true, revisar: true } });
+      toast('Avisos activados');
+      vistaAvisos();
+    } catch (e) {
+      ev.target.disabled = false;
+      toast(e.message);
+    }
+  });
+  $app.querySelectorAll('[name=que]').forEach((r) =>
+    r.addEventListener('change', async () => {
+      await postJson('/api/avisos/suscribir', { sub: sub.toJSON(), prefs: { todos: r.value === 'todos', revisar: true } });
+      toast('Listo');
+    })
+  );
+  document.getElementById('av-prueba')?.addEventListener('click', async () => {
+    try {
+      await postJson('/api/avisos/prueba', { endpoint: sub.endpoint });
+      toast('Aviso mandado: te tiene que llegar en unos segundos');
+    } catch (e) {
+      toast(e.message);
+    }
+  });
+  document.getElementById('av-off')?.addEventListener('click', async () => {
+    await postJson('/api/avisos/quitar', { endpoint: sub.endpoint }).catch(() => {});
+    await sub.unsubscribe().catch(() => {});
+    toast('Avisos desactivados en este celu');
+    vistaAvisos();
+  });
+}
+// al tocar un aviso, el service worker pide ir a esa pantalla
+navigator.serviceWorker?.addEventListener('message', (e) => {
+  if (e.data?.ir) location.hash = e.data.ir;
+});
+
 // ---------- Compartir (a WhatsApp del proveedor, etc.) ----------
 // El celu solo deja compartir algunos tipos (jpg, png, webp, gif, pdf) y con el nombre bien puesto:
 // se mira el contenido real del archivo para no depender de lo que dijo WhatsApp
@@ -1558,7 +1754,7 @@ function engancharSeleccion(items, cuentaId) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '50';
+const VERSION_APP = '51';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1582,7 +1778,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=50';
+          s.src = 'nube-web.js?v=51';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
@@ -1606,6 +1802,8 @@ async function router() {
     else if (h === '/ajustes/celu') await vistaCelu();
     else if (h === '/ajustes/usuarios') await vistaUsuarios();
     else if (h === '/ajustes/grupos') await vistaGrupos();
+    else if (h === '/ajustes/avisos') await vistaAvisos();
+    else if (h.startsWith('/d/')) await vistaDeuda(decodeURIComponent(h.slice(3)));
     else if (h === '/ajustes/claves') await vistaClaves();
     else if (h === '/ajustes/registro') await vistaRegistro();
     else if (h === '/ajustes/actualizacion') await vistaActualizacion();
