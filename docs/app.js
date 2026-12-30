@@ -1416,14 +1416,18 @@ async function vistaDeuda(cuentaId) {
         ? `<div class="mov compra"><div class="mov-b"><b>🛍️ Compra</b><small>${esc(diaLargo(m.dia))}${m.nota ? ' · ' + esc(m.nota) : ''}</small></div>
             <div class="mov-r"><span class="num">+ ${plata(m.monto)}</span><small>Saldo ${plata(m.saldo)}</small></div>
             <button class="icon-btn peligro" data-borrar-compra="${esc(m.id)}" aria-label="Borrar compra">${ICON.trash}</button></div>`
-        : `<a class="mov pago" href="#/v/${esc(m.hash)}"><div class="mov-b"><b>💸 Transferencia</b><small>${esc(diaLargo(m.dia))}${m.nota ? ' · ' + esc(m.nota) : ''}</small></div>
+        : m.tipo === 'efectivo'
+          ? `<div class="mov pago"><div class="mov-b"><b>💵 Pago en efectivo</b><small>${esc(diaLargo(m.dia))}${m.nota ? ' · ' + esc(m.nota) : ''}</small></div>
+            <div class="mov-r"><span class="num">− ${plata(m.monto)}</span><small>Saldo ${plata(m.saldo)}</small></div>
+            <button class="icon-btn peligro" data-borrar-compra="${esc(m.id)}" aria-label="Borrar pago en efectivo">${ICON.trash}</button></div>`
+          : `<a class="mov pago" href="#/v/${esc(m.hash)}"><div class="mov-b"><b>💸 Transferencia</b><small>${esc(diaLargo(m.dia))}${m.nota ? ' · ' + esc(m.nota) : ''}</small></div>
             <div class="mov-r"><span class="num">− ${plata(m.monto)}</span><small>Saldo ${plata(m.saldo)}</small></div></a>`
     )
     .join('');
   $app.innerHTML = `${top}
     <div class="deuda-hero ${e.saldo > 0 ? 'debe' : 'ok'}"><small>Hoy</small><b class="num">${textoSaldo(e.saldo)}</b>
-      <span>Desde el ${esc(diaLargo(e.desde))}: debías ${plata(e.saldoInicial)} + compraste ${plata(e.totalCompras)} − transferiste ${plata(e.totalPagos)}</span></div>
-    <div class="sel-barra"><button class="btn pri" id="dz-compra">+ Cargar compra</button><button class="btn" id="dz-config">Cambiar inicio</button></div>
+      <span>Desde el ${esc(diaLargo(e.desde))}: debías ${plata(e.saldoInicial)} + compraste ${plata(e.totalCompras)} − transferiste ${plata(e.totalPagos)}${e.totalEfectivo ? ` − efectivo ${plata(e.totalEfectivo)}` : ''}</span></div>
+    <div class="sel-barra"><button class="btn pri" id="dz-compra">+ Compra</button><button class="btn pri" id="dz-efectivo">+ Pago en efectivo</button><button class="btn" id="dz-config">Cambiar inicio</button></div>
     <div class="movs">${filas || '<p class="empty">Todavía no hay compras ni transferencias desde esa fecha.</p>'}</div>
     <p style="text-align:center;padding:16px 0 28px"><button class="btn" id="dz-quitar" style="color:var(--tx2)">Dejar de llevar esta cuenta</button></p>`;
   document.getElementById('dz-compra').addEventListener('click', () =>
@@ -1441,6 +1445,21 @@ async function vistaDeuda(cuentaId) {
       }
     )
   );
+  document.getElementById('dz-efectivo').addEventListener('click', () =>
+    hoja(
+      'Pago en efectivo',
+      `<label>Fecha<input type="date" name="fecha" value="${hoyDia()}" min="${e.desde}" max="${hoyDia()}" required></label>
+       <label>Monto que le pagaste<input name="monto" inputmode="decimal" placeholder="Ej: 200000" required></label>
+       <label>Nota <small>(opcional)</small><input name="nota" maxlength="120" placeholder="Ej: se lo di a Oscar en el local"></label>`,
+      {
+        alOk: async (f) => {
+          await postJson('/api/deuda/compra', { cuenta: cuentaId, tipo: 'efectivo', fecha: f.querySelector('[name=fecha]').value, importe: f.querySelector('[name=monto]').value, nota: f.querySelector('[name=nota]').value });
+          toast('Pago en efectivo cargado');
+          vistaDeuda(cuentaId);
+        },
+      }
+    )
+  );
   document.getElementById('dz-config').addEventListener('click', () => hojaConfigDeuda(cuentaId, e, () => vistaDeuda(cuentaId)));
   document.getElementById('dz-quitar').addEventListener('click', async () => {
     if (!confirm(`¿Dejar de llevar la cuenta con ${nombre}? Se borran las compras cargadas (los comprobantes no se tocan).`)) return;
@@ -1449,7 +1468,7 @@ async function vistaDeuda(cuentaId) {
   });
   $app.querySelectorAll('[data-borrar-compra]').forEach((b) =>
     b.addEventListener('click', async () => {
-      if (!confirm('¿Borrar esta compra?')) return;
+      if (!confirm('¿Borrar este movimiento?')) return;
       await postJson('/api/deuda/borrar', { cuenta: cuentaId, id: b.dataset.borrarCompra });
       vistaDeuda(cuentaId);
     })
@@ -1754,7 +1773,7 @@ function engancharSeleccion(items, cuentaId) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '51';
+const VERSION_APP = '52';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1778,7 +1797,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=51';
+          s.src = 'nube-web.js?v=52';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
