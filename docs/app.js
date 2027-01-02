@@ -40,6 +40,27 @@ const postJson = (url, body) => api(url, { method: 'POST', headers: { 'Content-T
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const plata = (n, moneda) =>
   n == null ? 'Sin monto' : (moneda === 'USD' ? 'US$ ' : '$ ') + Number(n).toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+// Ocultar los totales (para que no se vea cuánto entró, por ejemplo delante de clientes). Queda guardado en el celu.
+let ocultarTotales = (() => {
+  try {
+    return localStorage.getItem('ocultar-totales') === '1';
+  } catch {
+    return false;
+  }
+})();
+const totalVisible = (n, moneda) => (ocultarTotales ? '$ ••••••' : plata(n, moneda));
+const OJO = (oculto) =>
+  oculto
+    ? '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3.2 3.9M6.6 6.6C3.9 8.4 2 12 2 12s4 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>'
+    : '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+function alternarTotales() {
+  ocultarTotales = !ocultarTotales;
+  try {
+    localStorage.setItem('ocultar-totales', ocultarTotales ? '1' : '0');
+  } catch {
+    /* sin guardar */
+  }
+}
 const hora = (ts) => new Date(ts).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
 const fechaCorta = (ts) => {
   const d = new Date(ts);
@@ -452,7 +473,7 @@ async function vistaResumen(silencioso) {
   const bars = (visibles.length ? visibles : r.cuentas.slice(0, 5))
     .map(
       (c) => `<a class="bar" href="#/c/${encodeURIComponent(c.id)}">
-        <div class="bar-row"><span>${esc(c.nombre)}<em>${c.cant}</em></span><span>${plata(c.total)}</span></div>
+        <div class="bar-row"><span>${esc(c.nombre)}<em>${c.cant}</em></span><span>${totalVisible(c.total)}</span></div>
         <div class="track"><div class="fill" style="width:${Math.round((c.total / max) * 100)}%"></div></div></a>`
     )
     .join('');
@@ -470,8 +491,8 @@ async function vistaResumen(silencioso) {
   $app.innerHTML = `
     <header class="hero">
       <div class="hero-top"><small>${esc(fecha[0].toUpperCase() + fecha.slice(1))}</small><div class="seg" role="group" aria-label="Período">${seg}</div></div>
-      <span class="total-lbl">Total recibido</span>
-      <span class="total num">${plata(r.total)}</span>
+      <span class="total-lbl">Total recibido <button class="ojo" id="ojo" aria-label="${ocultarTotales ? 'Mostrar' : 'Ocultar'} los totales">${OJO(ocultarTotales)}</button></span>
+      <span class="total num">${totalVisible(r.total)}</span>
       <span class="sub">${r.cantidad} comprobantes · ${r.ordenados} ordenados · ${r.revisar} para revisar</span>
       <a class="pill" href="#/ajustes/whatsapp" style="text-decoration:none"><span class="dot ${conectado ? '' : 'off'}"></span>${r.whatsapp === 'compu apagada' ? 'Compu apagada' : 'WhatsApp ' + (conectado ? 'conectado' : esc(r.whatsapp))}</a>
     </header>
@@ -492,6 +513,10 @@ async function vistaResumen(silencioso) {
   engancharFecha(() => st.periodo, (v) => {
     st.periodo = v || 'hoy';
     vistaResumen();
+  });
+  document.getElementById('ojo')?.addEventListener('click', () => {
+    alternarTotales();
+    vistaResumen(true);
   });
   engancharInstalar();
   document.getElementById('actu')?.addEventListener('click', async (e) => {
@@ -535,7 +560,7 @@ async function vistaCuentas() {
         .map(
           (c) => `<a class="acc" href="#/c/${encodeURIComponent(c.id)}"><div class="ini">${esc(iniciales(c.nombre))}</div>
           <div class="acc-b"><b>${esc(c.nombre)}</b><small>${c.cant} comprobante${c.cant === 1 ? '' : 's'}${deudas[c.id] ? ` · <span class="${deudas[c.id].saldo > 0 ? 'txt-debe' : 'txt-ok'}">${textoSaldo(deudas[c.id].saldo)}</span>` : ''}</small></div>
-          <div class="acc-r">${plata(c.total)}</div></a>`
+          <div class="acc-r">${totalVisible(c.total)}</div></a>`
         )
         .join('')}
     </div>`;
@@ -628,7 +653,7 @@ async function vistaLista(cuentaId, silencioso) {
       .map((p) => `<button class="chip" data-p="${p}" aria-pressed="${p === st.periodo}">${PERIODOS[p]}</button>`)
       .join('')}${chipFecha('chip', st.periodo)}</div>`}
     ${sel.cuenta === cuentaId ? '' : cajaDeuda}
-    <p class="resumen-lista" id="resumen-lista">${items.length} ${esDesc ? 'archivo' : 'comprobante'}${items.length === 1 ? '' : 's'}${esRev || esDesc ? '' : ' · ' + plata(total)}</p>
+    <p class="resumen-lista" id="resumen-lista">${items.length} ${esDesc ? 'archivo' : 'comprobante'}${items.length === 1 ? '' : 's'}${esRev || esDesc ? '' : ' · ' + totalVisible(total)}</p>
     ${esDesc ? `<p class="resumen-lista">Fotos y archivos que no son comprobantes de pago (productos, tickets, remitos…). Si alguno sí era, abrilo y asignale la cuenta.</p>
       ${items.length ? `<div style="padding:10px 16px 0"><button class="btn peligro" id="borrar-todo">Eliminar todas (${items.length})</button></div>` : ''}` : ''}
     ${puedeElegir && !eligiendo ? `<div class="sel-barra"><button class="btn" id="sel-empezar">${ICON.share}Elegir varios para compartir</button></div>` : ''}
@@ -1773,7 +1798,7 @@ function engancharSeleccion(items, cuentaId) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '52';
+const VERSION_APP = '53';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1797,7 +1822,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=52';
+          s.src = 'nube-web.js?v=53';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
