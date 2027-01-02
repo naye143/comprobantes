@@ -1526,7 +1526,7 @@ async function vistaAvisos() {
   const activo = Boolean(sub && prefs && Notification.permission === 'granted');
   $app.innerHTML = `${top}
     <div class="form">
-      <p style="margin:0 0 6px;color:var(--tx2)">Te llega un aviso al celu cuando entra un comprobante, aunque tengas la app cerrada.</p>
+      <p style="margin:0 0 6px;color:var(--tx2)">Te llega un aviso al celu cuando entra un comprobante, aunque tengas la app cerrada. También te avisa si el WhatsApp se desconecta.</p>
       ${Notification.permission === 'denied' ? '<p class="motivo">Los avisos están bloqueados para esta app. Activalos en los ajustes del celu (Notificaciones) y volvé acá.</p>' : ''}
       ${
         activo
@@ -1798,7 +1798,7 @@ function engancharSeleccion(items, cuentaId) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '54';
+const VERSION_APP = '55';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1822,7 +1822,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=54';
+          s.src = 'nube-web.js?v=55';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
