@@ -482,7 +482,7 @@ async function vistaResumen(silencioso) {
         <div class="warn-h"><span>Para revisar (${r.revisar})</span><a href="#/c/revisar">Ver todos</a></div>
         ${r.revisarLista
           .map(
-            (i) => `<a class="warn-i" href="#/v/${i.hash}"><div style="min-width:0"><b>${plata(i.monto, i.moneda)}</b>
+            (i) => `<a class="warn-i" href="#/v/${i.hash}"><div style="min-width:0"><b>${totalVisible(i.monto, i.moneda)}</b>
               <small>${esc(i.motivo || 'No coincide con ninguna cuenta')}</small></div><span class="btn">Asignar</span></a>`
           )
           .join('')}
@@ -1798,7 +1798,7 @@ function engancharSeleccion(items, cuentaId) {
 
 // ---------- Router ----------
 // Si hay una versión nueva publicada, recarga sola (el celu a veces se queda con la vieja guardada)
-const VERSION_APP = '53';
+const VERSION_APP = '54';
 (async () => {
   try {
     const v = (await (await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })).text()).trim();
@@ -1822,7 +1822,7 @@ async function router() {
         $app.innerHTML = '<div class="skel" style="height:220px;margin:0;border-radius:0 0 28px 28px"></div><div class="skel"></div>';
         cargaNube = new Promise((ok, mal) => {
           const s = document.createElement('script');
-          s.src = 'nube-web.js?v=53';
+          s.src = 'nube-web.js?v=54';
           s.onload = () => window.nubeListo.then(ok, mal);
           s.onerror = () => mal(new Error('Sin internet'));
           document.head.appendChild(s);
